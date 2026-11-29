@@ -449,8 +449,8 @@ enum SuiteKey {
     App(String, usize),
 }
 
-/// 直近に表示したラベル。キーは (suite, job 名。suite 自身は None)。
-type Seen = HashMap<(SuiteKey, Option<String>), &'static str>;
+/// 直近に表示したラベル。キーは (suite, job 名と同名 job の中での出現順。suite 自身は None)。
+type Seen = HashMap<(SuiteKey, Option<(String, usize)>), &'static str>;
 
 /// 状態が変わった job(と suite)だけを `[HH:MM:SS]` 付きで出力する。
 fn print_changes(snap: &Snapshot, seen: &mut Seen) {
@@ -477,9 +477,13 @@ fn changed_lines(snap: &Snapshot, seen: &mut Seen, ts: &str) -> Vec<String> {
         if seen.insert((skey.clone(), None), slabel) != Some(slabel) {
             lines.push(format!("[{ts}] {} : {slabel}", render::suite_title(suite)));
         }
+        // 同じ suite に同名の job があっても互いに上書きしないよう、出現順の番号をキーに加える。
+        let mut job_count: HashMap<&str, usize> = HashMap::new();
         for job in &suite.jobs {
+            let n = job_count.entry(job.name.as_str()).or_insert(0);
+            *n += 1;
             let label = render::job_label(job);
-            if seen.insert((skey.clone(), Some(job.name.clone())), label) != Some(label) {
+            if seen.insert((skey.clone(), Some((job.name.clone(), *n))), label) != Some(label) {
                 lines.push(format!("[{ts}]   {} : {label}", job.name));
             }
         }
@@ -490,6 +494,9 @@ fn changed_lines(snap: &Snapshot, seen: &mut Seen, ts: &str) -> Vec<String> {
 fn print_final(snap: &Snapshot, overall: Overall) {
     for line in render::failed_jobs(snap) {
         println!("失敗: {line}");
+    }
+    if let Some(note) = render::truncation_note(snap) {
+        println!("{note}");
     }
     println!(
         "結論: {} ({} @ {})",
@@ -719,5 +726,14 @@ mod tests {
         let third = snap(vec![suite("Other", None, "j"), suite("Other", None, "k")]);
         assert_eq!(changed_lines(&third, &mut seen, "t").len(), 4);
         assert!(changed_lines(&third, &mut seen, "t").is_empty());
+        // 同じ suite に同名で状態の違う job があっても、2 回目以降は再表示しない。
+        let mut dup = suite("GitHub Actions", Some(9), "test");
+        let mut second_job = dup.jobs[0].clone();
+        second_job.status = "COMPLETED".into();
+        second_job.conclusion = Some("FAILURE".into());
+        dup.jobs.push(second_job);
+        let fourth = snap(vec![dup]);
+        assert_eq!(changed_lines(&fourth, &mut seen, "t").len(), 3);
+        assert!(changed_lines(&fourth, &mut seen, "t").is_empty());
     }
 }

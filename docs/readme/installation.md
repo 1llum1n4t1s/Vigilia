@@ -22,6 +22,8 @@ Both scripts install the latest release. To pin a version with the shell script,
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/1llum1n4t1s/Vigilia/main/install.ps1))) -Version 1.0.1
 ```
 
+`install.ps1` rejects an install folder (`-InstallDir`) that contains `;` or `%`.
+
 `install.sh` puts `vigilia` in `~/.local/bin` (`--install-dir` or `VIGILIA_INSTALL_DIR` to change it) and prints a PATH hint if needed.
 
 You can also download an archive directly. `latest.json` lists the newest version and, per target, the archive, its checksum file and its SHA-256:

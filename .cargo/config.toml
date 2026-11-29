@@ -1,0 +1,7 @@
+# Windows 版は CRT を静的リンクし、VC++ 再頒布パッケージ（VCRUNTIME140.dll）が無い環境でも単体で起動できるようにする。
+# 他のターゲットには付けない。環境変数 RUSTFLAGS を設定すると、この設定は無視される。
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -120,7 +120,7 @@ esac
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/vigilia-install.XXXXXX")"
 STAGED=""
-# 終了時（正常・失敗・中断）に、導入先の一時ファイルと作業フォルダーを片付ける。
+# 終了時（正常・失敗・中断・端末切断）に、導入先の一時ファイルと作業フォルダーを片付ける。
 cleanup() {
   if [ -n "$STAGED" ]; then
     rm -f -- "$STAGED" || :
@@ -128,6 +128,7 @@ cleanup() {
   rm -rf -- "$WORK" || :
 }
 trap cleanup EXIT
+trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -204,6 +205,11 @@ _reported="$("$WORK/extract/vigilia" --version 2>&1)" || die "the downloaded vig
 
 # --- 配置（同じ場所へ一時名で置いてから rename し、書き込み途中の状態を見せない） -----------------
 mkdir -p "$INSTALL_DIR"
+# 相対パスの指定でも、以降（配置・PATH の案内）は絶対パスで扱う（案内が現在地依存にならないように）。
+case "$INSTALL_DIR" in
+  /*) ;;
+  *) INSTALL_DIR="$(CDPATH= cd -- "./$INSTALL_DIR" >/dev/null && pwd)" || die "could not resolve the install directory: $INSTALL_DIR" ;;
+esac
 STAGED="$INSTALL_DIR/.vigilia.new.$$"
 cp "$WORK/extract/vigilia" "$STAGED"
 mv -f "$STAGED" "$INSTALL_DIR/vigilia"

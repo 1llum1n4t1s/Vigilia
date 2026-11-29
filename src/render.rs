@@ -104,10 +104,16 @@ pub fn render_snapshot(snap: &Snapshot, now: DateTime<Utc>, stale: bool) -> Stri
             out.push_str(&format!("    {url}\n"));
         }
     }
-    if snap.truncated || snap.suites_truncated {
-        out.push_str("  注意: suite / job が多いため一部を省略しています\n");
+    if let Some(note) = truncation_note(snap) {
+        out.push_str(&format!("  {note}\n"));
     }
     out
+}
+
+/// suite / job が取得上限を超えて一部を省略したときの注記(省略が無ければ None)。
+pub fn truncation_note(snap: &Snapshot) -> Option<&'static str> {
+    (snap.truncated || snap.suites_truncated)
+        .then_some("注意: suite / job が多いため一部を省略しています")
 }
 
 /// `runs` の人間向け表示。1 run = 1 行(列: run id / 状態 / workflow / event / 作成時刻 / ブランチ / URL)。

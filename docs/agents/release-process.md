@@ -5,8 +5,8 @@
 配布は Cloudflare R2（バケット `vigilia-updates`、公開 URL https://vigilia.kagayoi.com）だけで、GitHub Release は使わない。
 
 - 手順: main のコミットに軽量タグ `v<版>` を付けて push する（タグと `Cargo.toml` の版は一致させる。版を上げるのは `/vava`）。`.github/workflows/release.yml` が guard → build（4 ターゲット）→ sign-windows → publish の順で動き、R2 へ配信する。同じタグでの再実行だけ workflow_dispatch を使う（`gh workflow run release.yml --ref v<版>`）（`skip_upload` で配信なしの通し確認もできる）。
-- 同時実行: `release.yml` の concurrency は repo 全体で `group: release`（`cancel-in-progress: false`）。別のタグが並走しても `latest.json` を取り合って後退させない。
-- ターゲット: Windows x64（`x86_64-pc-windows-msvc`）、macOS Apple Silicon（`aarch64-apple-darwin`）、Linux x64 / arm64（`x86_64-unknown-linux-gnu` / `aarch64-unknown-linux-gnu`）。macOS Intel・Windows arm64 は対象外。ターゲット表は `release.yml` の matrix・`scripts/Publish-R2.ps1`・`install.ps1` / `install.sh`・`tests/Test-Install.ps1` で揃える。
+- 同時実行: `release.yml` の concurrency は repo 全体で `group: release`（`cancel-in-progress: false`）。別のタグが並走しても `latest.json` を取り合って後退させない。ただし、同じ group で**待機中**の run は、後続の run が待機に入ると GitHub に取り消される（実行中の run は中断されない）。実行中に版タグを続けて2つ以上 push すると、間の版は配信されず cancelled になる。取り消された版は `gh workflow run release.yml --ref v<版>` で配信し直す。版タグは前の配信の完了を待ってから push する。
+- ターゲット: Windows x64（`x86_64-pc-windows-msvc`）、macOS Apple Silicon（`aarch64-apple-darwin`）、Linux x64 / arm64（`x86_64-unknown-linux-gnu` / `aarch64-unknown-linux-gnu`）。macOS Intel・Windows arm64 は対象外。Windows 版は CRT を静的リンクする（`.cargo/config.toml` の `+crt-static`。VC++ 再頒布パッケージを不要にするため。`RUSTFLAGS` 環境変数を設定すると無視されるので、workflow で設定しない）。ターゲット表は `release.yml` の matrix・`scripts/Publish-R2.ps1`・`install.ps1` / `install.sh`・`tests/Test-Install.ps1` で揃える。
 - `install.ps1` は例外として、コメントも文字列も ASCII（英語）だけで書く。保存して Windows PowerShell 5.1 で実行されると、BOM なし UTF-8 を ANSI(CP932) として読み、日本語が改行を巻き込んで構文が壊れるため（`tests/Test-Install.ps1` が ASCII であることと 5.1 での実行を確かめる）。
 - Linux の glibc: build ジョブが `objdump -T` で要求する glibc のシンボル版をログに残すだけで、下限は保証しない（配布物は ubuntu-24.04 でビルド）。`install.sh` は配置前に展開した `vigilia --version` を実行し、動かなければ置き換えない。
 - テスト: `ci.yml` が全 OS で `tests/Test-Install.ps1`（Windows では `install.ps1` と Windows PowerShell 5.1 も）を実行し、`release.yml` の Linux x64 build が `cargo test --locked` を通す。

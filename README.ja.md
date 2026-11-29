@@ -42,6 +42,8 @@ curl -fsSL https://raw.githubusercontent.com/1llum1n4t1s/Vigilia/main/install.sh
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/1llum1n4t1s/Vigilia/main/install.ps1))) -Version 1.0.1
 ```
 
+`install.ps1` は、`;` または `%` を含む導入先フォルダー(`-InstallDir`)を受け付けません。
+
 `install.sh` は `vigilia` を `~/.local/bin` に置き(`--install-dir` または `VIGILIA_INSTALL_DIR` で変更可)、PATH に無ければ案内を表示します。
 
 アーカイブを直接ダウンロードすることもできます。`latest.json` に最新の版と、ターゲットごとのアーカイブ・チェックサムのファイル・SHA-256 が載っています。
@@ -90,6 +92,7 @@ $ vigilia watch e8c8bb3
 [21:57:42] CI #7 (push) : 実行中
 [21:57:42]   build : 成功
 [21:57:42]   test : 実行中
+[21:58:22] CI #7 (push) : 失敗
 [21:58:22]   test : 失敗
 失敗: CI #7 (push) / test [失敗] https://github.com/.../job/123
 結論: 失敗 (1llum1n4t1s/CleanReload @ e8c8bb3)
@@ -106,7 +109,7 @@ vigilia runs   [<sha | HEAD | ブランチ>] [--repo OWNER/REPO] [--workflow <�
 vigilia budget [--json]
 ```
 
-- 対象は **run id**(数字 9 桁以上)または **コミット SHA**(16 進 7〜40 桁、短縮可)。省略または `HEAD` でカレントの `HEAD`。
+- 対象は **run id**(数字 9 桁以上)または **コミット SHA**(16 進 7〜40 桁、短縮可。数字だけでも run id としては大きすぎる(u64 に収まらない)40 桁以下のものは SHA として扱います)。省略または `HEAD` でカレントの `HEAD`。
 - `--repo` を省略するとカレントの git remote(`origin` 優先、github.com のみ。ポート 443 の SSH 用 `ssh.github.com` は github.com として扱い、GitHub Enterprise のホストは扱いません)から推定します。run id のときは不要です。
 - SHA を指定すると、そのコミットの全 check suite(ワークフロー)をまとめて監視し、すべて完了した時点で結論を出します。
   複数 suite の結論は 失敗 > 取消 > 成功 の優先順です。

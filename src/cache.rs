@@ -47,6 +47,9 @@ pub struct Entry {
 /// v2: `Suite` に workflow_path / created_at / run_attempt / branch を追加(runs の絞り込みに必要)。
 const ENTRY_VERSION: u32 = 2;
 
+/// 取得時刻が現在より未来でも、この範囲(ミリ秒)の時計のずれは新鮮扱いのままにする。
+const CLOCK_SKEW_TOLERANCE_MS: u64 = 2_000;
+
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -62,7 +65,12 @@ impl Entry {
 
     /// `ttl` 以内なら新鮮とみなす。完了済みでも延長しない(再実行で run id のまま結果が
     /// 変わり得るため、結論の確定は再利用の根拠にならない)。
+    /// 取得時刻が現在より `CLOCK_SKEW_TOLERANCE_MS` を超えて未来(時計の巻き戻し)なら、
+    /// 経過を測れないため新鮮とみなさない(`--ttl` を超えて再利用され続けるのを防ぐ)。
     pub fn is_fresh(&self, now_ms: u64, ttl: Duration) -> bool {
+        if self.fetched_at_ms > now_ms.saturating_add(CLOCK_SKEW_TOLERANCE_MS) {
+            return false;
+        }
         self.age(now_ms) <= ttl
     }
 }
@@ -393,13 +401,15 @@ mod tests {
         let (hit, guard) = c.get_or_lock("k", Duration::from_millis(0));
         assert!(hit.is_none());
         assert!(guard.is_some());
-        // 時計が戻っていても経過は 0 として扱う(新鮮扱い)。
+        // 時計が少し戻った程度(許容幅内)なら経過は 0 として扱う(新鮮扱い)。
         let e = Entry {
             version: 1,
             fetched_at_ms: 1_000_000,
             snapshot: snap("IN_PROGRESS", None),
         };
         assert!(e.is_fresh(999_000, Duration::from_secs(15)));
+        // 許容幅を超えて未来の取得時刻(大きな巻き戻し)は新鮮としない。
+        assert!(!e.is_fresh(900_000, Duration::from_secs(15)));
     }
 
     #[test]

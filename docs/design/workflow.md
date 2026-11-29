@@ -2,7 +2,7 @@
 
 [DESIGN.md](../../DESIGN.md) の詳細。
 
-1. `target.rs` が引数を `Target::Run(id)` か `Target::Sha(sha)` に分類する(`runs` だけはそれ以外の文字列を `Target::Branch` として受ける)。数字のみ9桁以上は run id、16進7〜40桁は SHA。`HEAD`・省略は `git rev-parse HEAD`。SHA のときの repo は `--repo`、なければ git remote（`origin` 優先、github.com のみ。ポート443のSSH用 `ssh.github.com` は github.com として扱う）から推定する。run id には repo を要求しない。
+1. `target.rs` が引数を `Target::Run(id)` か `Target::Sha(sha)` に分類する(`runs` だけはそれ以外の文字列を `Target::Branch` として受ける)。数字のみ9桁以上は run id、16進7〜40桁は SHA。ただし数字のみでも run id（u64）に収まらない40桁以下のものは SHA として扱う（数字のみ41桁以上は `watch` / `status` ではエラー、`runs` ではブランチ名扱い）。`HEAD`・省略は `git rev-parse HEAD`。SHA のときの repo は `--repo`、なければ git remote（`origin` 優先、github.com のみ。ポート443のSSH用 `ssh.github.com` は github.com として扱う）から推定する。run id には repo を要求しない。
 2. `Resolver::get()` がキャッシュキー（`run__<id>` または `<owner>__<repo>__sha__<sha>`）で `cache.get_or_lock()` を呼ぶ。
    - 新鮮なエントリがあれば返す（`Source::Cache`）。
    - なければロックを取り、ダブルチェックしたうえで GraphQL を1回実行し、結果を書き込む（`Source::Api`）。

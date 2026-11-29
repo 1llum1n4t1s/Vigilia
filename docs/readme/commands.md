@@ -9,7 +9,7 @@ vigilia runs   [<sha | HEAD | branch>] [--repo OWNER/REPO] [--workflow <name|fil
 vigilia budget [--json]
 ```
 
-- The target is a **run id** (9 or more digits) or a **commit SHA** (7 to 40 hex digits, abbreviations allowed). Omitting it or passing `HEAD` uses the current `HEAD`.
+- The target is a **run id** (9 or more digits) or a **commit SHA** (7 to 40 hex digits, abbreviations allowed; an all-digit string of 40 digits or fewer that is too large for a run id, that is, does not fit in a u64, is treated as a SHA). Omitting it or passing `HEAD` uses the current `HEAD`.
 - Without `--repo`, the repository is inferred from the current git remote (`origin` first, github.com only; `ssh.github.com:443` SSH remotes count as github.com, GitHub Enterprise hosts are not supported). It is not needed for a run id.
 - With a SHA, Vigilia watches every check suite (workflow) of that commit and concludes once all have finished. When several suites disagree, the result is failure > cancelled > success.
 - `budget` prints the remaining REST, GraphQL and search quota and the reset times, without consuming any.

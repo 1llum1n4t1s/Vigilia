@@ -29,6 +29,8 @@ impl Target {
 
 /// `runs` 用の対象解釈。`HEAD`・SHA・ブランチ名を受け付け、run id は受け付けない。
 /// SHA として読める文字列(16 進 7〜40 桁)は SHA を優先する。
+/// 数字だけでも run id として大きすぎる(u64 に収まらない)40 桁以下のものは SHA として扱う。
+/// 数字だけの 41 桁以上は SHA でも run id でもないため、ブランチ名として扱う。
 pub fn parse_runs_target(input: &str) -> Result<Target> {
     let s = input.trim();
     if s.is_empty() {
@@ -57,7 +59,7 @@ pub fn parse_runs_target(input: &str) -> Result<Target> {
     }
 }
 
-/// 数字のみで 9 桁以上なら run id とみなす。
+/// 数字のみで 9 桁以上なら run id とみなす(u64 に収まらない 40 桁以下は SHA)。
 /// 現在の run id は 11 桁前後で、全桁が数字の短縮 SHA(7〜8 桁)と衝突しにくい境界。
 const RUN_ID_MIN_DIGITS: usize = 9;
 
@@ -74,13 +76,16 @@ pub fn parse_target(input: &str) -> Result<Target> {
 }
 
 fn classify(s: &str) -> Result<Target> {
+    let is_hex_sha = (7..=40).contains(&s.len()) && s.chars().all(|c| c.is_ascii_hexdigit());
     if s.chars().all(|c| c.is_ascii_digit()) && s.len() >= RUN_ID_MIN_DIGITS {
-        return s
-            .parse::<u64>()
-            .map(Target::Run)
-            .map_err(|_| VigiliaError::Usage(format!("run id が大きすぎます: {s}")));
+        match s.parse::<u64>() {
+            Ok(id) => return Ok(Target::Run(id)),
+            // u64 に収まらない数字だけの文字列は run id になり得ない。40 桁以下なら SHA として扱う。
+            Err(_) if is_hex_sha => return Ok(Target::Sha(s.to_string())),
+            Err(_) => return Err(VigiliaError::Usage(format!("run id が大きすぎます: {s}"))),
+        }
     }
-    if (7..=40).contains(&s.len()) && s.chars().all(|c| c.is_ascii_hexdigit()) {
+    if is_hex_sha {
         return Ok(Target::Sha(s.to_ascii_lowercase()));
     }
     Err(VigiliaError::Usage(format!(
@@ -202,6 +207,11 @@ mod tests {
         assert!(classify(&"a".repeat(40)).is_ok());
         assert!(classify(&"a".repeat(41)).is_err());
         assert!(classify("xyz").is_err());
+        // 数字だけで u64 に収まらない 40 桁以下は SHA、41 桁以上は従来どおりエラー(`runs` ではブランチ扱い)。
+        let long = "1".repeat(30);
+        assert_eq!(classify(&long).unwrap(), Target::Sha(long.clone()));
+        assert_eq!(parse_runs_target(&long).unwrap(), Target::Sha(long));
+        assert!(classify(&"1".repeat(41)).is_err());
     }
 
     #[test]

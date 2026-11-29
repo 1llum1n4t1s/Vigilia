@@ -68,6 +68,14 @@ param(
 
     function Write-Step([string]$Message) { Write-Host "==> $Message" -ForegroundColor Cyan }
 
+    # Pure check of the "--version" output of the downloaded binary: "vigilia <version>". With no expected version
+    # (-ZipPath, where the release is not known) any x.y.z is accepted. Tests load this function from this file.
+    function Test-VersionOutput([string]$Text, [string]$Want) {
+        $line = $Text.Trim()
+        if ($Want) { return $line -ceq "vigilia $Want" }
+        return $line -cmatch '^vigilia \d+\.\d+\.\d+$'
+    }
+
     # --- User PATH helpers -------------------------------------------------------------------------------------
     # The user PATH lives in HKCU\Environment\Path. It is usually REG_EXPAND_SZ and may contain %VAR% references,
     # so it is read WITHOUT expanding, written back with its original value kind, and compared entry by entry
@@ -152,12 +160,18 @@ param(
     if ($provider.Name -ne 'FileSystem' -or ($InstallDir -notmatch '^[A-Za-z]:\\' -and $InstallDir -notmatch '^\\\\')) {
         throw "InstallDir must be a file system path on a drive or a UNC path: $InstallDir"
     }
+    # The folder is appended as-is to the user Path (REG_EXPAND_SZ): ';' would split the entry and '%' would be
+    # expanded as a variable reference. Rejected before any download, whether or not -NoPath is given (like the checks above).
+    if ($InstallDir.Contains(';') -or $InstallDir.Contains('%')) {
+        throw "InstallDir must not contain ';' or '%': $InstallDir"
+    }
     $isDefaultInstallDir = [bool]$defaultInstallDir -and ([IO.Path]::GetFullPath($InstallDir).TrimEnd('\') -ieq [IO.Path]::GetFullPath($defaultInstallDir).TrimEnd('\'))
     # Windows PowerShell 5.1 may default to TLS 1.0, so enable TLS 1.2.
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
     $work = Join-Path ([IO.Path]::GetTempPath()) ('vigilia-install-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $work | Out-Null
+    $expectedVersion = ''
     try {
         if ($ZipPath) {
             $zip = (Resolve-Path -LiteralPath $ZipPath).ProviderPath
@@ -181,6 +195,7 @@ param(
             # The version must be x.y.z. The download keys are built from it; values in the feed are only
             # compared against them, so the feed can never redirect the installer to an arbitrary path.
             if ($want -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid version '$want'." }
+            $expectedVersion = $want
             $zipName = "vigilia-$want-$Target.zip"
             $zipKey = "$want/$zipName"
             $feedHash = $null
@@ -191,7 +206,9 @@ param(
                     throw "latest.json points to unexpected files for $want."
                 }
                 # The hash in the feed is also compared with the real hash of the downloaded file.
-                $feedHash = ([string]$entry.sha256).ToLowerInvariant()
+                # It is required (64 hex digits, like install.sh): an empty value must not silently skip the comparison.
+                $feedHash = if ($entry.PSObject.Properties.Name -contains 'sha256') { ([string]$entry.sha256).ToLowerInvariant() } else { '' }
+                if ($feedHash -notmatch '^[0-9a-f]{64}\z') { throw "latest.json has no valid sha256 for $want." }
             }
 
             $zip = Join-Path $work $zipName
@@ -218,6 +235,26 @@ param(
         }
         Write-Step "Signature OK ($ExpectedSigner)"
 
+        # Run the signed binary once before anything is replaced: it must start, exit 0 and report the expected
+        # version (as install.sh does). Only after the signature check, so unsigned code is never run.
+        $probe = Join-Path $extract 'vigilia.exe'
+        $probeText = ''
+        $probeCode = -1
+        $probeError = ''
+        $savedPreference = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            $probeText = (@(& $probe --version 2>&1 | ForEach-Object { "$_" }) -join "`n")
+            $probeCode = $LASTEXITCODE
+        } catch {
+            $probeError = $_.Exception.Message
+        } finally {
+            $ErrorActionPreference = $savedPreference
+        }
+        if ($probeError -or $probeCode -ne 0 -or -not (Test-VersionOutput $probeText $expectedVersion)) {
+            throw "The downloaded vigilia.exe does not run correctly on this system (exit code $probeCode, output '$probeText' $probeError). Nothing was replaced. If it cannot start, the Microsoft Visual C++ Redistributable may be required."
+        }
+
         New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
         # A running exe cannot be overwritten or deleted, but it can be renamed. Move the old one aside first,
         # put the new one in place, and treat a failure to delete the old file as a warning only.
@@ -231,16 +268,27 @@ param(
         foreach ($name in $Binaries) {
             $dest = Join-Path $InstallDir $name
             $aside = $null
-            if (Test-Path -LiteralPath $dest -PathType Leaf) {
-                $aside = "$dest.old-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
-                Move-Item -LiteralPath $dest -Destination $aside -Force
-            }
+            $asideDone = $false
+            $placed = $false
             try {
+                if (Test-Path -LiteralPath $dest -PathType Leaf) {
+                    $aside = "$dest.old-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+                    Move-Item -LiteralPath $dest -Destination $aside -Force
+                    $asideDone = $true
+                }
                 Copy-Item -LiteralPath (Join-Path $extract $name) -Destination $dest -Force
-            } catch {
-                # Roll back so that a failed copy does not leave the user without a working vigilia.exe.
-                if ($aside -and -not (Test-Path -LiteralPath $dest)) { Move-Item -LiteralPath $aside -Destination $dest -Force }
-                throw
+                $placed = $true
+            } finally {
+                # Roll back (also on Ctrl+C, which skips catch) so that a failed or interrupted copy does not leave
+                # the user without a working vigilia.exe: drop the partly written file, then restore the old one.
+                if ($asideDone -and -not $placed) {
+                    try {
+                        if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Force -ErrorAction Stop }
+                        Move-Item -LiteralPath $aside -Destination $dest -Force -ErrorAction Stop
+                    } catch {
+                        Write-Warning "Could not restore the previous $name from $aside : $($_.Exception.Message)"
+                    }
+                }
             }
             if ($aside) {
                 try { Remove-Item -LiteralPath $aside -Force -ErrorAction Stop }

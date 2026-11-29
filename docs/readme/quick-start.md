@@ -18,6 +18,7 @@ $ vigilia watch e8c8bb3
 [21:57:42] CI #7 (push) : 実行中
 [21:57:42]   build : 成功
 [21:57:42]   test : 実行中
+[21:58:22] CI #7 (push) : 失敗
 [21:58:22]   test : 失敗
 失敗: CI #7 (push) / test [失敗] https://github.com/.../job/123
 結論: 失敗 (1llum1n4t1s/CleanReload @ e8c8bb3)

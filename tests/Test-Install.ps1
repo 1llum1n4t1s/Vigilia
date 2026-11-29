@@ -210,6 +210,29 @@ try {
     Assert-That (-not ($r.Requests | Where-Object { $_ -like '*evil*' })) '想定外のパスへは接続しない'
     $routes['/latest.json'] = New-Feed '9.9.9' $dist
 
+    Write-Host 'install.ps1: latest.json の sha256 は必須（64 桁の 16 進）'
+    $winHash = (Get-FileHash -LiteralPath (Join-Path $dist $winName) -Algorithm SHA256).Hash.ToLowerInvariant()
+    $feedText = [Text.Encoding]::UTF8.GetString((New-Feed '9.9.9' $dist))
+    foreach ($bad in @('""', 'null', '"abc"')) {
+        $routes['/latest.json'] = [Text.Encoding]::UTF8.GetBytes($feedText.Replace("`"$winHash`"", $bad))
+        $r = Invoke-InstallPs1 @()
+        Assert-That ($r.ExitCode -ne 0 -and $r.Output -match 'no valid sha256' -and $r.Output -notmatch 'Checksum OK' -and $r.Requests -notcontains "/9.9.9/$winName") "latest.json の sha256 が $bad なら取得前に失敗する"
+    }
+    $routes['/latest.json'] = New-Feed '9.9.9' $dist
+
+    Write-Host 'install.ps1: InstallDir の ; と %'
+    foreach ($badDir in @((Join-Path $WorkDirectory 'a;b'), (Join-Path $WorkDirectory 'c%TEMP%d'))) {
+        $requests.Clear()
+        $out = & pwsh -NoProfile -File $installPs1 -BaseUrl $prefix -InstallDir $badDir -NoPath 2>&1 | Out-String
+        Assert-That ($LASTEXITCODE -ne 0 -and $out -match "InstallDir must not contain" -and $requests.Count -eq 0 -and -not (Test-Path -LiteralPath $badDir)) "InstallDir '$($badDir.Substring($WorkDirectory.Length))' は取得前に拒否し、作らない"
+    }
+
+    Write-Host 'install.ps1: 導入前の --version 照合（純関数）'
+    $verFnAst = $psAst.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Test-VersionOutput' }, $true) | Select-Object -First 1
+    . ([scriptblock]::Create($verFnAst.Extent.Text))
+    Assert-That ((Test-VersionOutput "vigilia 1.2.3`r`n" '1.2.3') -and -not (Test-VersionOutput 'vigilia 1.2.4' '1.2.3') -and -not (Test-VersionOutput '' '1.2.3')) '期待する版と一致したときだけ通す'
+    Assert-That ((Test-VersionOutput 'vigilia 10.0.1' '') -and -not (Test-VersionOutput 'other 1.0.0' '') -and -not (Test-VersionOutput 'vigilia 1.0.0 extra' '')) '版が不明（-ZipPath）なら vigilia x.y.z の形だけを通す'
+
     Write-Host 'install.ps1: HTTPS 限定'
     $out = & pwsh -NoProfile -File $installPs1 -BaseUrl 'http://example.com' -InstallDir (Join-Path $WorkDirectory 'install-http') -NoPath 2>&1 | Out-String
     Assert-That ($LASTEXITCODE -ne 0 -and $out -match 'BaseUrl must be https') '非ループバックの http は拒否する'
@@ -240,6 +263,10 @@ try {
     $cmd = "`$c = Get-Content -Raw -LiteralPath '$installPs1'; try { & ([scriptblock]::Create(`$c)) -Version 9.9.9 -BaseUrl '$prefix' -InstallDir '$target' -NoPath } catch { Write-Output `$_.Exception.Message }; Write-Output ('leak=' + [bool](Get-Variable ExpectedSigner -ErrorAction SilentlyContinue))"
     $out = & pwsh -NoProfile -Command $cmd 2>&1 | Out-String
     Assert-That ($out -match 'Checksum OK' -and $out -match 'Untrusted signature' -and $out -match 'leak=False') 'script block 形式で -Version を渡せ、変数をスコープに残さない'
+    # スイッチに明示した値（-NoPath:$false）と -Version を同時に渡しても、値が $Version へ流れず、版が正しく解釈されること。
+    $cmd = "`$c = Get-Content -Raw -LiteralPath '$installPs1'; try { & ([scriptblock]::Create(`$c)) -NoPath:`$false -Version 9.9.9 -BaseUrl '$prefix' -InstallDir '$target' } catch { Write-Output `$_.Exception.Message }"
+    $out = & pwsh -NoProfile -Command $cmd 2>&1 | Out-String
+    Assert-That ($out -match 'Checksum OK' -and $out -match 'Untrusted signature' -and $out -notmatch 'Invalid version') 'script block 形式で -NoPath:$false と -Version を同時に渡しても版を正しく解釈する'
     # `irm | iex` 相当: 引数を渡せず、スクリプト文字列を Invoke-Expression で実行する。既定値だけで動くこと
     # （BaseUrl は文字列置換でモックへ向け、LOCALAPPDATA は作業フォルダーへ向けて、実際の導入先には触れない）。
     # 安全のため、置換後のスクリプトが本番 URL を含まずモックの URL を含むことを実行前に検査する。置換が空振りすると
