@@ -207,7 +207,8 @@ _reported="$("$WORK/extract/vigilia" --version 2>&1)" || die "the downloaded vig
 mkdir -p "$INSTALL_DIR"
 # 相対パスの指定でも、以降（配置・PATH の案内）は絶対パスで扱う（案内が現在地依存にならないように）。
 case "$INSTALL_DIR" in
-  /*) ;;
+  # Windows の Git Bash などで渡るドライブ付きの絶対パス（D:\... / D:/...）も絶対パスとして扱う。
+  /*|[A-Za-z]:[\\/]*) ;;
   *) INSTALL_DIR="$(CDPATH= cd -- "./$INSTALL_DIR" >/dev/null && pwd)" || die "could not resolve the install directory: $INSTALL_DIR" ;;
 esac
 STAGED="$INSTALL_DIR/.vigilia.new.$$"
