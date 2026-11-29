@@ -20,6 +20,8 @@ cargo clippy --locked --all-targets -- -D warnings
 
 配布は Cloudflare R2 だけで、GitHub Release は使わない。配布物のビルドはキャッシュを使わない（rust-cache は `ci.yml` だけで、保存は main のみ）。
 `release.yml`・`install.ps1` / `install.sh`・`scripts/` の変更やリリースの前に [docs/agents/release-process.md](docs/agents/release-process.md) を読む。
+- R2 の配置・GitHub / Cloudflare の設定を変える前に [docs/agents/r2-publishing.md](docs/agents/r2-publishing.md) を読む。
+- 配布ターゲットを増減・変更する前に [docs/agents/release-targets.md](docs/agents/release-targets.md) を読む。
 
 ## 構成（`src/`）
 

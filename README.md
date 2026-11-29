@@ -55,6 +55,8 @@ In a downloaded archive the relative links do not resolve; read the [online docs
 - [Rate limits](docs/readme/rate-limits.md): how waiting and retries work.
 - [Caching](docs/readme/caching.md): location and reuse rules.
 - [Limitations](docs/readme/limitations.md): fetch limits and excluded suites.
+- [`runs` reference](docs/readme/api-reference.md): options and output of `runs`.
+- [Workflow filters](docs/readme/workflow.md): `--workflow` / `--event` matching.
 - [DESIGN.md](DESIGN.md): internals; [AGENTS.md](AGENTS.md): contributor conventions.
 
 ## Development
