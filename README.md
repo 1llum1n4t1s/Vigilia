@@ -2,38 +2,33 @@
 
 # Vigilia
 
-Vigilia is a small CLI that watches GitHub Actions **without spending your GitHub REST API rate limit**. It reads CI state through the separate **GraphQL** quota and **shares the result between sessions through a file cache**. Published by Kagayoi.
-
-## The problem
-
-Parallel sessions polling with `gh run watch` share one REST quota (5,000 requests per hour) and exhaust it. See [The problem](docs/readme/the-problem.md) for how Vigilia avoids this.
+A small CLI that watches GitHub Actions **without spending your REST rate limit** (5,000/hour, shared by all sessions). It uses only GraphQL (separate quota) and `GET /rate_limit`, and shares results between sessions through a file cache (TTL 15 s, no daemon). Full details: [README.ja.md](README.ja.md).
 
 ## Installation
 
-Windows x64 (PowerShell):
-
 ```powershell
-irm https://raw.githubusercontent.com/1llum1n4t1s/Vigilia/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/1llum1n4t1s/Vigilia/main/install.ps1 | iex   # Windows x64
 ```
-
-macOS (Apple Silicon) and Linux (x86_64 / aarch64, glibc):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/1llum1n4t1s/Vigilia/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/1llum1n4t1s/Vigilia/main/install.sh | sh   # macOS arm64, Linux x86_64/aarch64 (glibc)
 ```
 
-`gh` must be signed in, or set `GH_TOKEN` / `GITHUB_TOKEN`. Pinning a version, direct downloads and building from source: [Installation](docs/readme/installation.md).
+Binaries come from https://vigilia.kagayoi.com (SHA-256 checked; Windows is Authenticode-signed). Pin with `sh -s -- --version 1.0.1` or `-Version` via a script block. Or `cargo install --git https://github.com/1llum1n4t1s/Vigilia`. Intel Macs are unsupported. Auth: `GH_TOKEN` / `GITHUB_TOKEN`, else `gh auth token`; the token is never logged.
 
-## Quick start
+## Usage
 
-```sh
-vigilia watch HEAD      # wait until every workflow for HEAD finishes
-vigilia status HEAD     # print the current state once
-vigilia runs HEAD       # list the workflow runs
-vigilia budget          # show remaining REST / GraphQL / search quota
+```text
+vigilia watch  [<run-id|sha|HEAD>] [--repo O/R] [--workflow W] [--event E] [--interval 20] [--timeout 3600] [--wait-for-runs 120] [--ttl 15] [--no-cache]
+vigilia status [<run-id|sha|HEAD>] [--repo O/R] [--workflow W] [--event E] [--json]
+vigilia runs   [<sha|HEAD|branch>] [--workflow W] [--event E] [--since T] [--wait S] [--json]
+vigilia budget [--json]
 ```
 
-Example output: [Quick start](docs/readme/quick-start.md). All options, workflow filters and `gh` replacements: [Commands](docs/readme/commands.md).
+- A SHA target waits for every workflow of the commit; failure > cancelled > success. `--workflow` (name, path or file name, exact) and `--event` narrow it; the newest run per (workflow, event) counts.
+- `runs` lists runs without judging them (replaces `gh run list`); `budget` replaces `gh api rate_limit`.
+- Requests are sequential; rate limits are waited out, never concluded from a stale cache. Cache: `VIGILIA_CACHE_DIR` overrides the location.
+- At most 50 suites per commit are fetched; when truncated, success/cancel/"no run" become errors.
 
 ## Exit codes
 
@@ -48,24 +43,9 @@ Example output: [Quick start](docs/readme/quick-start.md). All options, workflow
 | 6 | `status`: the target is still running or queued |
 | 7 | The target (repository, commit, branch or run) was not found, or no (matching) run exists yet; `runs`: no matching run found |
 
-## More
-
-In a downloaded archive the relative links do not resolve; read the [online docs](https://github.com/1llum1n4t1s/Vigilia/tree/main/docs/readme) instead.
-
-- [Rate limits](docs/readme/rate-limits.md): how waiting and retries work.
-- [Caching](docs/readme/caching.md): location and reuse rules.
-- [Limitations](docs/readme/limitations.md): fetch limits and excluded suites.
-- [`runs` reference](docs/readme/api-reference.md): options and output of `runs`.
-- [Workflow filters](docs/readme/workflow.md): `--workflow` / `--event` matching.
-- [DESIGN.md](DESIGN.md): internals; [AGENTS.md](AGENTS.md): contributor conventions.
-
 ## Development
 
-```sh
-cargo build --locked
-cargo test --locked
-cargo clippy --locked --all-targets -- -D warnings
-```
+`cargo build --locked`, `cargo test --locked`, `cargo clippy --locked --all-targets -- -D warnings`. See [DESIGN.md](DESIGN.md) and [AGENTS.md](AGENTS.md).
 
 ## License
 

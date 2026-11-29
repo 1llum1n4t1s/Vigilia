@@ -1,7 +1,7 @@
 # AGENTS.md
 
 Vigilia は、GitHub Actions の状態を GraphQL で取得し、ファイルキャッシュで複数セッションに共有する Rust 製 CLI（単一クレート `vigilia`、edition 2024）。
-目的・構成・設計判断は [DESIGN.md](DESIGN.md)、利用者向けの使い方は [README.md](README.md)（英語）と [README.ja.md](README.ja.md)（日本語）を参照する。README は両言語を同じ内容に揃えて更新する（英語の詳細は `docs/readme/` に分割、日本語は `README.ja.md` の1ファイル）。変更履歴は [CHANGELOG.md](CHANGELOG.md)（日本語）に版ごとにまとめる。
+目的・構成・設計判断は [DESIGN.md](DESIGN.md)、利用者向けの使い方は [README.md](README.md)（英語）と [README.ja.md](README.ja.md)（日本語）を参照する。README は両言語を同じ内容に揃えて更新する（英語版は要約、詳細は `README.ja.md`。どちらも1ファイル）。変更履歴は [CHANGELOG.md](CHANGELOG.md)（日本語）に版ごとにまとめる。
 
 ## 必須コマンド
 
