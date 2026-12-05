@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.0.6 - 2026-12-05
+
 ### 改善
 
 - run が見つからず終了コード 7 になるとき(`--wait-for-runs` の経過後)のエラー文に、考えられる原因(`on:` の条件・`[skip ci]`・まとめて push した最新でないコミット・Actions の無効化)、`vigilia runs <sha7> --repo <repo>` での確認、`--wait-for-runs` の延長を案内するようにした。`--workflow` / `--event` で絞り込んでいるときは、そのコミットにある run(workflow のパスか表示名, event)を重複を除いて最大 10 件(超過は「ほか N 件」)挙げる。早期終了はしない(既定の 120 秒は変わらない)。
