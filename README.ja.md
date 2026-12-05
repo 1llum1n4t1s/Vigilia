@@ -103,13 +103,16 @@ $ vigilia watch e8c8bb3
 ## コマンド
 
 ```text
-vigilia watch  [<run-id | sha | HEAD>] [--repo OWNER/REPO] [--workflow <名前|ファイル>] [--event <イベント>] [--interval 20] [--timeout 3600] [--wait-for-runs 120] [--ttl 15] [--no-cache]
-vigilia status [<run-id | sha | HEAD>] [--repo OWNER/REPO] [--workflow <名前|ファイル>] [--event <イベント>] [--json] [--ttl 15] [--no-cache]
+vigilia watch  [<run-id | sha | HEAD | タグ・rev>] [--repo OWNER/REPO] [--workflow <名前|ファイル>] [--event <イベント>] [--interval 20] [--timeout 3600] [--wait-for-runs 120] [--ttl 15] [--no-cache]
+vigilia status [<run-id | sha | HEAD | タグ・rev>] [--repo OWNER/REPO] [--workflow <名前|ファイル>] [--event <イベント>] [--json] [--ttl 15] [--no-cache]
 vigilia runs   [<sha | HEAD | ブランチ>] [--repo OWNER/REPO] [--workflow <名前|ファイル>] [--event <イベント>] [--since <RFC3339>] [--wait <秒>] [--interval 10] [--json] [--ttl 15] [--no-cache]
 vigilia budget [--json]
 ```
 
 - 対象は **run id**(数字 9 桁以上)または **コミット SHA**(16 進 7〜40 桁、短縮可。数字だけでも run id としては大きすぎる(u64 に収まらない)40 桁以下のものは SHA として扱います)。省略または `HEAD` でカレントの `HEAD`。
+- `watch` / `status` では、**タグ・ブランチ・任意の rev**(例: `v1.0.5`、`main`、`origin/main`)も指定できます。解決の順は、まず手元の git(`--repo` 省略時、または `--repo` が手元の github.com の remote のどれかと一致するとき)で `git rev-parse <指定>^{commit}`、解決できなければ GitHub の GraphQL(`object(expression:)`)です。開始時にコミット SHA へ固定し、その後の push は追いません。どう解決したかは stderr に「対象 'v1.0.5' を abeebf6 として扱います(手元の git で解決 / GitHub 上で解決)」と出ます。どちらでも解決できなければ終了コード 2 で、案内文を表示します。
+  - リモート追跡ブランチ(`origin/main` など)は手元の git でだけ解決でき、手元の追跡 ref は古いことがあります(最新を見たいときは `git fetch` するか、ブランチ名 `main` を指定して GitHub 側で解決させます)。
+  - GitHub 側の解決にはトークンが必要です。`HEAD`(と `@` 起点の式)は従来どおり `--repo` と無関係に手元で解決します。`runs` の対象指定は変わりません。
 - `--repo` を省略するとカレントの git remote(`origin` 優先、github.com のみ。ポート 443 の SSH 用 `ssh.github.com` は github.com として扱い、GitHub Enterprise のホストは扱いません)から推定します。run id のときは不要です。
 - SHA を指定すると、そのコミットの全 check suite(ワークフロー)をまとめて監視し、すべて完了した時点で結論を出します。
   複数 suite の結論は 失敗 > 取消 > 成功 の優先順です。
@@ -120,7 +123,7 @@ vigilia budget [--json]
 SHA 指定は既定でそのコミットの**全 workflow**(Dependabot の run も含む)を待ちます。`watch` / `status` に `--workflow` を付けると、その workflow の run だけで結論を判定します。`--event`(`push` / `workflow_dispatch` など)でさらに絞れます。SHA / `HEAD` 指定のときだけ使え、run id との併用は使用エラーです。
 
 - `--workflow` は**表示名**(`Release`)、**ファイルパス**(`.github/workflows/release.yml`)、**ファイル名**(`release.yml`)のどれでも指定できます。一致は完全一致で大文字小文字を区別し、部分一致はしません。`--event` は大文字小文字を区別しません。
-- 一致する run が現れるまで、`watch` は待機し(`--wait-for-runs` 秒まで。超えたら終了コード 7)、`status` は終了コード 7 で返します。
+- 一致する run が現れるまで、`watch` は待機し(`--wait-for-runs` 秒まで。超えたら終了コード 7)、`status` は終了コード 7 で返します。このときのエラー文には、考えられる原因(workflow の `on:` の条件に合わない・`[skip ci]`・まとめて push した最新でないコミット・Actions の無効化)、`vigilia runs <sha7> --repo <repo>` での確認、`--wait-for-runs` の延長を案内します。`--workflow` / `--event` で絞り込んでいるときは、そのコミットにある run(workflow のパスか表示名, event)も、重複を除いて最大 10 件(超過は「ほか N 件」)挙げます。早期終了はしません(`--wait-for-runs` の既定 120 秒は変わりません)。
 - **複数の run が一致する場合**: (workflow, event) の組ごとに**最も新しい run だけ**を結論に使います(作成時刻、同時刻なら run 番号の大きい方)。新しい run に取って代わられた古い失敗は、新しい成功を隠しません。**event が違う run**(同じ workflow の `push` と `workflow_dispatch` など)は別の組として**すべて**結論に含め、失敗 > 取消 > 成功の優先順で畳み込みます。片方だけ見たいときは `--event` を併用します。再実行は run id が同じまま attempt が増えるので 1 つの run です。
 - **曖昧な指定**: 指定値が複数の別 workflow に一致する場合(例: 表示名 `CI` を持つファイルが 2 つ)は、`watch` / `status` は候補を挙げて終了コード 2 で止まります。ファイルパスで指定してください。
 - Dependabot Updates のような動的 workflow はファイルパスを持たないため、表示名でだけ指定できます。

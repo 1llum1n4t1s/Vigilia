@@ -5,7 +5,7 @@ use crate::github::{Client, Resource};
 use crate::model::{Overall, RunFilter, RunInfo, Snapshot};
 use crate::render;
 use crate::service::{Fetched, Resolver, Source};
-use crate::target::{self, Target};
+use crate::target::{self, Target, TargetSpec};
 use crate::{BudgetArgs, RunsArgs, StatusArgs, TargetArgs, WatchArgs};
 use chrono::{DateTime, Local, Utc};
 use serde_json::json;
@@ -16,24 +16,31 @@ use std::time::{Duration, Instant};
 const MIN_INTERVAL_SECS: u64 = 5;
 
 /// 引数から (repo, target) を確定し、Resolver を作る。
-fn build_resolver(a: &TargetArgs) -> Result<Resolver> {
-    let target = target::parse_target(a.target.as_deref().unwrap_or("HEAD"))?;
+fn build_resolver(a: &TargetArgs, cmd: &str) -> Result<Resolver> {
+    let spec = target::parse_target(cmd, a.target.as_deref().unwrap_or("HEAD"))?;
     let filter = RunFilter {
         workflow: a.workflow.clone(),
         event: a.event.clone(),
         since: None,
     };
-    if matches!(target, Target::Run(_)) && !filter.is_unfiltered() {
+    if matches!(spec, TargetSpec::Ready(Target::Run(_))) && !filter.is_unfiltered() {
         return Err(VigiliaError::Usage(
             "--workflow / --event は SHA・HEAD 指定のときだけ使えます(run id は 1 つの run を指すため)"
                 .into(),
         ));
     }
-    let repo = match (&a.repo, &target) {
+    let repo = match (&a.repo, &spec) {
         (Some(r), _) => Some(target::parse_repo(r)?),
         // run id は repo 不要(run から逆引きできる)。省略時は推定しない。
-        (None, Target::Run(_)) => None,
-        (None, _) => Some(target::infer_repo()?),
+        (None, TargetSpec::Ready(Target::Run(_))) => None,
+        (None, _) => Some(target::infer_repo(cmd, a.target.as_deref())?),
+    };
+    let target = match spec {
+        TargetSpec::Ready(t) => t,
+        TargetSpec::Rev(s) => {
+            let repo = repo.as_ref().expect("rev 対象には repo が必須");
+            resolve_rev(&s, repo, a.repo.is_none())?
+        }
     };
     let filter = (!filter.is_unfiltered()).then_some(filter);
     Ok(Resolver::new(
@@ -43,6 +50,54 @@ fn build_resolver(a: &TargetArgs) -> Result<Resolver> {
         Duration::from_secs(a.ttl),
         filter,
     ))
+}
+
+/// 手元の git で `repo` の rev を解決してよいか。`--repo` 省略時(カレントの remote から推定済み)は常に可。
+/// 指定時は、手元の github.com の remote のどれかと(大小無視で)一致するときだけ可。
+fn local_git_usable(repo: &(String, String), repo_omitted: bool) -> bool {
+    if repo_omitted {
+        return true;
+    }
+    target::github_remotes().is_ok_and(|rs| {
+        rs.iter()
+            .any(|(o, n)| o.eq_ignore_ascii_case(&repo.0) && n.eq_ignore_ascii_case(&repo.1))
+    })
+}
+
+/// タグ・ブランチ・rev をコミット SHA(40 桁)の対象へ固定する。
+/// 手元の git → GitHub(GraphQL)の順に解決し、どちらも無理なら使用エラー。
+fn resolve_rev(s: &str, repo: &(String, String), repo_omitted: bool) -> Result<Target> {
+    let mut resolved = None;
+    if local_git_usable(repo, repo_omitted)
+        && let Some(sha) = target::rev_parse_commit(s)
+    {
+        resolved = Some((sha, "手元の git で解決"));
+    }
+    // HEAD・`@` 起点の式は手元の作業ツリーに依存するため GitHub へは送らない。
+    let local_only = s.to_ascii_uppercase().starts_with("HEAD") || s.starts_with('@');
+    if resolved.is_none() && !local_only {
+        let expr = format!("{s}^{{commit}}");
+        if let Some(sha) = Client::new()?.resolve_commit(repo, &expr)? {
+            resolved = Some((sha, "GitHub 上で解決"));
+        }
+    }
+    let Some((sha, how)) = resolved else {
+        return Err(VigiliaError::Usage(format!(
+            "対象 '{s}' をコミットへ解決できません(SHA・run id・HEAD のどれでもなく、手元の git にも {}/{} の GitHub 上にも該当するタグ・ブランチ・rev がありません)。\
+             リモート追跡ブランチ(origin/main など)は手元の git でだけ解決できます。\
+             GitHub 上のブランチ名(例: main)かタグ名(例: v1.0.5)を指定してください",
+            repo.0, repo.1
+        )));
+    };
+    match target::commit_target(&sha) {
+        Some(t) => {
+            eprintln!("対象 '{s}' を {} として扱います({how})", render::short_sha(&sha));
+            Ok(t)
+        }
+        None => Err(VigiliaError::Api(format!(
+            "GitHub が返したコミット ID を解釈できません: '{s}'"
+        ))),
+    }
 }
 
 /// 絞り込み条件の表示用ラベル(例: `workflow=release.yml, event=push`)。無ければ None。
@@ -152,7 +207,7 @@ fn status_json(f: &Fetched, overall: Overall, filter: &TargetArgs) -> serde_json
 }
 
 pub fn status(a: &StatusArgs) -> Result<i32> {
-    let mut resolver = build_resolver(&a.target)?;
+    let mut resolver = build_resolver(&a.target, "status")?;
     let fetched = resolver.get()?;
     let (overall, code) = status_verdict(&fetched, is_filtered(&a.target))?;
     let stale = fetched.source == Source::StaleCache;
@@ -214,7 +269,7 @@ pub fn runs(a: &RunsArgs) -> Result<i32> {
     let target = target::parse_runs_target(a.target.as_deref().unwrap_or("HEAD"))?;
     let repo = match &a.repo {
         Some(r) => target::parse_repo(r)?,
-        None => target::infer_repo()?,
+        None => target::infer_repo("runs", a.target.as_deref())?,
     };
     let filter = RunFilter {
         workflow: a.workflow.clone(),
@@ -324,7 +379,7 @@ pub fn watch(a: &WatchArgs) -> Result<i32> {
     if a.timeout == 0 {
         return Err(VigiliaError::Usage("--timeout は 1 以上にしてください".into()));
     }
-    let mut resolver = build_resolver(&a.target)?;
+    let mut resolver = build_resolver(&a.target, "watch")?;
     let started = Instant::now();
     let timeout = Duration::from_secs(a.timeout);
     let interval = Duration::from_secs(a.interval);
@@ -366,9 +421,11 @@ pub fn watch(a: &WatchArgs) -> Result<i32> {
                         return Ok(overall_code(overall));
                     }
                     WatchStep::NoRunsExpired => {
-                        return Err(VigiliaError::NotFound(format!(
-                            "{}秒待っても run が現れませんでした(ワークフローが無い/対象外、または絞り込み条件に合う run が無い可能性)",
-                            a.wait_for_runs
+                        return Err(VigiliaError::NotFound(no_runs_message(
+                            a.wait_for_runs,
+                            &f.snapshot,
+                            filter_label(&a.target).as_deref(),
+                            f.all_runs.as_deref().unwrap_or(&[]),
                         )));
                     }
                     // レート制限で古いキャッシュを返された場合は、結論も未検出の期限も確定させず、
@@ -438,6 +495,69 @@ fn watch_step(
         return Ok(WatchStep::NoRunsExpired);
     }
     Ok(WatchStep::Poll)
+}
+
+/// 案内文に挙げる既存 run の最大件数。
+const MAX_LISTED_RUNS: usize = 10;
+
+/// `watch` の run 未検出(exit 7)の文。`filter` は絞り込みの表示ラベル、`all_runs` は絞り込む前の run 一覧。
+fn no_runs_message(
+    wait_secs: u64,
+    snap: &Snapshot,
+    filter: Option<&str>,
+    all_runs: &[RunInfo],
+) -> String {
+    let at = format!("{} @ {}", snap.repo, render::short_sha(&snap.sha));
+    let sha7 = render::short_sha(&snap.sha);
+    let (Some(label), false) = (filter, all_runs.is_empty()) else {
+        let label = filter.map(|l| format!("({l})")).unwrap_or_default();
+        return format!(
+            "{wait_secs}秒待っても {at} に GitHub Actions の run が現れませんでした{label}。\
+             考えられる原因: ワークフローの on: の条件(branches / tags / paths)に合わない、\
+             コミットメッセージの [skip ci] など、まとめて push したうちの最新でないコミット\
+             (push の run は最新のコミットにだけ付きます)、Actions が無効。\
+             同じ指定で繰り返しても現れない可能性が高いため、vigilia runs {sha7} --repo {} で run の有無を確かめてください。\
+             push 直後で遅れているだけなら --wait-for-runs <秒>(今回 {wait_secs})で待機を延ばせます",
+            snap.repo
+        );
+    };
+    // (workflow のパスか表示名, event) で重複を除き、最大件数まで挙げる。
+    let mut seen: Vec<(String, String)> = Vec::new();
+    let mut listed: Vec<String> = Vec::new();
+    for r in all_runs {
+        let id = r.workflow_path.clone().or_else(|| r.workflow.clone()).unwrap_or_default();
+        let event = r.event.clone().unwrap_or_default();
+        if seen.contains(&(id.clone(), event.clone())) {
+            continue;
+        }
+        seen.push((id, event.clone()));
+        let name = r.workflow.as_deref().or(r.workflow_path.as_deref()).unwrap_or("?");
+        let mut detail = Vec::new();
+        if let Some(p) = r.workflow_path.as_deref().filter(|p| *p != name) {
+            detail.push(p.to_string());
+        }
+        if !event.is_empty() {
+            detail.push(event);
+        }
+        listed.push(if detail.is_empty() {
+            name.to_string()
+        } else {
+            format!("{name}({})", detail.join(", "))
+        });
+    }
+    let rest = listed.len().saturating_sub(MAX_LISTED_RUNS);
+    listed.truncate(MAX_LISTED_RUNS);
+    let mut list = listed.join(", ");
+    if rest > 0 {
+        list.push_str(&format!(", ほか {rest} 件"));
+    }
+    format!(
+        "{wait_secs}秒待っても {at} に {label} に合う run が現れませんでした。\
+         このコミットにある run: {list}。\
+         --workflow は表示名・パス・ファイル名との完全一致(大文字小文字を区別)、\
+         --event はイベント名との一致です。指定を確かめてください。\
+         後から起動する run を待つなら --wait-for-runs <秒>(今回 {wait_secs})で延ばせます"
+    )
 }
 
 /// suite の識別子。suite の並び順が変わっても同じ suite を同じキーで追えるようにする。
@@ -588,7 +708,64 @@ mod tests {
             source,
             age: Duration::from_secs(900),
             retry_after: Some(Duration::from_secs(60)),
+            all_runs: None,
         }
+    }
+
+    fn run_info(workflow: &str, path: &str, event: &str) -> RunInfo {
+        RunInfo {
+            run_id: 1,
+            run_number: None,
+            run_attempt: None,
+            workflow: Some(workflow.into()),
+            workflow_path: Some(path.into()),
+            event: Some(event.into()),
+            status: "completed".into(),
+            conclusion: Some("success".into()),
+            created_at: None,
+            url: None,
+            head_sha: "abcdef0123456789".into(),
+            branch: None,
+        }
+    }
+
+    #[test]
+    fn run未検出の文は絞り込みに合わない既存runを重複なく上限付きで挙げる() {
+        let snap = fetched(Source::Api, "", None).snapshot;
+        let mut runs = vec![
+            run_info("CI", ".github/workflows/ci.yml", "push"),
+            // 同じ (workflow, event) は 1 件にまとめる。
+            run_info("CI", ".github/workflows/ci.yml", "push"),
+            run_info("CI", ".github/workflows/ci.yml", "pull_request"),
+        ];
+        let m = no_runs_message(120, &snap, Some("workflow=nope.yml"), &runs);
+        assert!(m.contains("120秒待っても"), "{m}");
+        assert!(m.contains("workflow=nope.yml"), "{m}");
+        assert!(m.contains("CI(.github/workflows/ci.yml, push)"), "{m}");
+        assert!(m.contains("CI(.github/workflows/ci.yml, pull_request)"), "{m}");
+        assert_eq!(m.matches("CI(.github/workflows/ci.yml, push)").count(), 1, "{m}");
+        assert!(m.contains("--wait-for-runs"), "{m}");
+        // 上限(10 件)を超えた分は「ほか N 件」にする。
+        runs.extend((0..12).map(|i| run_info(&format!("W{i}"), &format!(".github/workflows/w{i}.yml"), "push")));
+        let m = no_runs_message(120, &snap, Some("workflow=nope.yml"), &runs);
+        assert!(m.contains("ほか 4 件"), "{m}");
+        assert!(m.contains("W7("), "{m}");
+        assert!(!m.contains("W8("), "{m}");
+    }
+
+    #[test]
+    fn run未検出の文は他のrunが無ければrunsコマンドとwait_for_runsを示す() {
+        let snap = fetched(Source::Api, "", None).snapshot;
+        for (filter, all) in [(None, vec![]), (Some("workflow=x.yml"), vec![])] {
+            let m = no_runs_message(30, &snap, filter, &all);
+            assert!(m.contains("30秒待っても"), "{m}");
+            assert!(m.contains("vigilia runs abc --repo o/r"), "{m}");
+            assert!(m.contains("--wait-for-runs <秒>(今回 30)"), "{m}");
+            assert!(m.contains("[skip ci]"), "{m}");
+        }
+        // 絞り込みなしで run が(このコミットに)あっても、絞り込みが無ければ原因の一覧は出さない。
+        let m = no_runs_message(30, &snap, None, &[run_info("CI", "ci.yml", "push")]);
+        assert!(!m.contains("このコミットにある run"), "{m}");
     }
 
     #[test]

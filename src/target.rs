@@ -37,7 +37,7 @@ pub fn parse_runs_target(input: &str) -> Result<Target> {
         return Err(VigiliaError::Usage("対象が空です".into()));
     }
     if s.eq_ignore_ascii_case("HEAD") {
-        return resolve_head();
+        return resolve_head("runs");
     }
     match classify(s) {
         Ok(Target::Run(_)) => Err(VigiliaError::Usage(
@@ -63,47 +63,109 @@ pub fn parse_runs_target(input: &str) -> Result<Target> {
 /// 現在の run id は 11 桁前後で、全桁が数字の短縮 SHA(7〜8 桁)と衝突しにくい境界。
 const RUN_ID_MIN_DIGITS: usize = 9;
 
+/// `watch` / `status` の対象の解釈結果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TargetSpec {
+    /// run id / SHA / HEAD として確定した対象。
+    Ready(Target),
+    /// タグ・ブランチ・rev など、コミットへの解決が要る式。
+    Rev(String),
+}
+
 /// 文字列を対象へ分類する。`HEAD` はカレントの git から解決する。
-pub fn parse_target(input: &str) -> Result<Target> {
+/// run id・SHA・HEAD のどれでもないものは、解決が要る式(`Rev`)として返す。
+pub fn parse_target(cmd: &str, input: &str) -> Result<TargetSpec> {
     let s = input.trim();
     if s.is_empty() {
         return Err(VigiliaError::Usage("対象が空です".into()));
     }
     if s.eq_ignore_ascii_case("HEAD") {
-        return resolve_head();
+        return resolve_head(cmd).map(TargetSpec::Ready);
     }
-    classify(s)
+    match classify_opt(s)? {
+        Some(t) => Ok(TargetSpec::Ready(t)),
+        None => {
+            if s.starts_with('-') || s.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                return Err(VigiliaError::Usage(format!(
+                    "対象 '{s}' を解釈できません。run id・SHA・HEAD・タグ・ブランチ名のいずれかを指定してください"
+                )));
+            }
+            Ok(TargetSpec::Rev(s.to_string()))
+        }
+    }
 }
 
 fn classify(s: &str) -> Result<Target> {
+    classify_opt(s)?.ok_or_else(|| {
+        VigiliaError::Usage(format!(
+            "対象 '{s}' を解釈できません。run id(数字 9 桁以上)か SHA(16 進 7〜40 桁)、または HEAD を指定してください"
+        ))
+    })
+}
+
+/// run id / SHA として読めれば `Some`、読めなければ `None`(解決候補)。
+/// run id として大きすぎる数字だけの文字列はエラーのまま。
+fn classify_opt(s: &str) -> Result<Option<Target>> {
     let is_hex_sha = (7..=40).contains(&s.len()) && s.chars().all(|c| c.is_ascii_hexdigit());
     if s.chars().all(|c| c.is_ascii_digit()) && s.len() >= RUN_ID_MIN_DIGITS {
         match s.parse::<u64>() {
-            Ok(id) => return Ok(Target::Run(id)),
+            Ok(id) => return Ok(Some(Target::Run(id))),
             // u64 に収まらない数字だけの文字列は run id になり得ない。40 桁以下なら SHA として扱う。
-            Err(_) if is_hex_sha => return Ok(Target::Sha(s.to_string())),
+            Err(_) if is_hex_sha => return Ok(Some(Target::Sha(s.to_string()))),
             Err(_) => return Err(VigiliaError::Usage(format!("run id が大きすぎます: {s}"))),
         }
     }
     if is_hex_sha {
-        return Ok(Target::Sha(s.to_ascii_lowercase()));
+        return Ok(Some(Target::Sha(s.to_ascii_lowercase())));
     }
-    Err(VigiliaError::Usage(format!(
-        "対象 '{s}' を解釈できません。run id(数字 9 桁以上)か SHA(16 進 7〜40 桁)、または HEAD を指定してください"
-    )))
+    Ok(None)
 }
 
-fn resolve_head() -> Result<Target> {
+/// `--repo` 付け忘れ時に示す実行例。対象を省略したときは HEAD。
+pub fn repo_example(cmd: &str, target: Option<&str>) -> String {
+    format!("vigilia {cmd} {} --repo OWNER/REPO", target.unwrap_or("HEAD"))
+}
+
+fn resolve_head(cmd: &str) -> Result<Target> {
+    let example = repo_example(cmd, Some("<SHA>"));
     let out = Command::new("git")
         .args(["rev-parse", "HEAD"])
         .output()
-        .map_err(|e| VigiliaError::Usage(format!("git を実行できません: {e}")))?;
+        .map_err(|e| {
+            VigiliaError::Usage(format!(
+                "git を実行できません: {e}。SHA と --repo を指定してください(例: {example})"
+            ))
+        })?;
     if !out.status.success() {
-        return Err(VigiliaError::Usage(
-            "HEAD を解決できません。git リポジトリ内で実行するか、SHA を指定してください".into(),
-        ));
+        return Err(VigiliaError::Usage(format!(
+            "HEAD を解決できません(git リポジトリ内ではありません)。リポジトリのフォルダーで実行するか、SHA と --repo を指定してください(例: {example})"
+        )));
     }
     classify(String::from_utf8_lossy(&out.stdout).trim())
+}
+
+/// 手元の git で、式をコミット SHA(40 桁)へ解決する。解決できなければ None。
+pub fn rev_parse_commit(s: &str) -> Option<String> {
+    let out = Command::new("git")
+        .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
+        .arg(format!("{s}^{{commit}}"))
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    match commit_target(&String::from_utf8_lossy(&out.stdout))? {
+        Target::Sha(sha) => Some(sha),
+        _ => None,
+    }
+}
+
+/// コミット ID(40 桁の 16 進)を `Target::Sha` にする。それ以外は None。
+pub fn commit_target(oid: &str) -> Option<Target> {
+    match classify_opt(oid.trim()) {
+        Ok(Some(Target::Sha(sha))) if sha.len() == 40 => Some(Target::Sha(sha)),
+        _ => None,
+    }
 }
 
 /// `OWNER/REPO` 形式を検証して (owner, repo) を返す。
@@ -154,34 +216,51 @@ pub fn parse_github_remote(url: &str) -> Option<(String, String)> {
     parse_repo(&format!("{owner}/{repo}")).ok()
 }
 
-/// カレントディレクトリの git remote から github.com のリポジトリを推定する。
-pub fn infer_repo() -> Result<(String, String)> {
-    let hint = "--repo OWNER/REPO を指定してください";
+/// カレントディレクトリの git の github.com の remote を (owner, repo) で列挙する(origin が先頭)。
+/// git を実行できない・git リポジトリ内でないときは使用エラー(文末に案内は付かない)。
+pub fn github_remotes() -> Result<Vec<(String, String)>> {
     let remotes = Command::new("git")
         .args(["remote"])
         .output()
-        .map_err(|e| VigiliaError::Usage(format!("git を実行できません: {e}。{hint}")))?;
+        .map_err(|e| VigiliaError::Usage(format!("git を実行できません: {e}")))?;
     if !remotes.status.success() {
-        return Err(VigiliaError::Usage(format!(
-            "git リポジトリ内ではないためリポジトリを推定できません。{hint}"
-        )));
+        return Err(VigiliaError::Usage(
+            "git リポジトリ内ではないためリポジトリを推定できません".into(),
+        ));
     }
     let names = String::from_utf8_lossy(&remotes.stdout).to_string();
     // origin を最優先、無ければ列挙順。
     let mut ordered: Vec<&str> = names.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
     ordered.sort_by_key(|n| if *n == "origin" { 0 } else { 1 });
+    let mut found = Vec::new();
     for name in ordered {
         let out = Command::new("git").args(["remote", "get-url", name]).output();
         if let Ok(out) = out
             && out.status.success()
             && let Some(r) = parse_github_remote(&String::from_utf8_lossy(&out.stdout))
         {
-            return Ok(r);
+            found.push(r);
         }
     }
-    Err(VigiliaError::Usage(format!(
-        "github.com の remote が見つかりません。{hint}"
-    )))
+    Ok(found)
+}
+
+/// カレントディレクトリの git remote から github.com のリポジトリを推定する。
+/// `cmd` / `target` は `--repo` の実行例を作るために使う。
+pub fn infer_repo(cmd: &str, target: Option<&str>) -> Result<(String, String)> {
+    let example = repo_example(cmd, target);
+    let hint = if cmd == "runs" {
+        format!("--repo OWNER/REPO を指定してください(例: {example})")
+    } else {
+        format!("--repo OWNER/REPO を指定してください(例: {example}。run id のときは不要)")
+    };
+    let remotes = github_remotes().map_err(|e| match e {
+        VigiliaError::Usage(m) => VigiliaError::Usage(format!("{m}。{hint}")),
+        e => e,
+    })?;
+    remotes.into_iter().next().ok_or_else(|| {
+        VigiliaError::Usage(format!("github.com の remote が見つかりません。{hint}"))
+    })
 }
 
 #[cfg(test)]
@@ -212,6 +291,19 @@ mod tests {
         assert_eq!(classify(&long).unwrap(), Target::Sha(long.clone()));
         assert_eq!(parse_runs_target(&long).unwrap(), Target::Sha(long));
         assert!(classify(&"1".repeat(41)).is_err());
+    }
+
+    #[test]
+    fn sha_run_id以外は解決候補になり大きすぎるrun_idはエラーのまま() {
+        assert_eq!(classify_opt("v1.0.5").unwrap(), None);
+        assert_eq!(classify_opt("origin/main").unwrap(), None);
+        assert_eq!(classify_opt("main").unwrap(), None);
+        assert_eq!(classify_opt("abcdef").unwrap(), None);
+        assert_eq!(classify_opt("43778559656").unwrap(), Some(Target::Run(43778559656)));
+        assert_eq!(classify_opt("E8C8BB3").unwrap(), Some(Target::Sha("e8c8bb3".into())));
+        // 数字だけで 41 桁以上は run id として大きすぎるためエラー(解決候補にしない)。
+        assert!(classify_opt(&"1".repeat(41)).is_err());
+        assert_eq!(classify_opt(&"9".repeat(20)).unwrap(), Some(Target::Sha("9".repeat(20))));
     }
 
     #[test]

@@ -6,7 +6,7 @@
 use crate::cache::{self, Cache};
 use crate::error::{Result, VigiliaError};
 use crate::github::Client;
-use crate::model::{RunFilter, Snapshot};
+use crate::model::{RunFilter, RunInfo, Snapshot};
 use crate::target::Target;
 use std::time::Duration;
 
@@ -38,6 +38,8 @@ pub struct Fetched {
     /// `StaleCache` のとき、GitHub が示した再試行までの待ち時間(`Retry-After` 等)。
     /// 呼び出し側(watch)はこの間 API を叩かないこと。
     pub retry_after: Option<Duration>,
+    /// 絞り込み条件があるときだけ、絞り込む前の run 一覧(未検出の案内文に使う)。
+    pub all_runs: Option<Vec<RunInfo>>,
 }
 
 pub struct Resolver {
@@ -152,6 +154,7 @@ impl Resolver {
         let mut fetched = self.fetch_or_cached()?;
         check_repo(self.repo.as_ref(), &self.target, &fetched.snapshot)?;
         if let Some(f) = &self.filter {
+            fetched.all_runs = Some(fetched.snapshot.runs(&RunFilter::default()));
             fetched.snapshot = fetched.snapshot.filtered(f)?;
         }
         Ok(fetched)
@@ -201,6 +204,7 @@ impl Fetched {
             source: Source::Api,
             age: Duration::ZERO,
             retry_after: None,
+            all_runs: None,
         }
     }
 
@@ -212,6 +216,7 @@ impl Fetched {
             source,
             age,
             retry_after,
+            all_runs: None,
         }
     }
 }

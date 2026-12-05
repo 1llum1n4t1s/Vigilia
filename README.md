@@ -19,13 +19,15 @@ Binaries come from https://vigilia.kagayoi.com (SHA-256 checked; Windows is Auth
 ## Usage
 
 ```text
-vigilia watch  [<run-id|sha|HEAD>] [--repo O/R] [--workflow W] [--event E] [--interval 20] [--timeout 3600] [--wait-for-runs 120] [--ttl 15] [--no-cache]
-vigilia status [<run-id|sha|HEAD>] [--repo O/R] [--workflow W] [--event E] [--json]
+vigilia watch  [<run-id|sha|HEAD|tag|rev>] [--repo O/R] [--workflow W] [--event E] [--interval 20] [--timeout 3600] [--wait-for-runs 120] [--ttl 15] [--no-cache]
+vigilia status [<run-id|sha|HEAD|tag|rev>] [--repo O/R] [--workflow W] [--event E] [--json]
 vigilia runs   [<sha|HEAD|branch>] [--workflow W] [--event E] [--since T] [--wait S] [--json]
 vigilia budget [--json]
 ```
 
 - A SHA target waits for every workflow of the commit; failure > cancelled > success. `--workflow` (name, path or file name, exact) and `--event` narrow it; the newest run per (workflow, event) counts.
+- `watch` / `status` also accept a tag, branch or any rev (e.g. `v1.0.5`, `origin/main`): resolved with local git first (`--repo` omitted or matching a local github.com remote), else via GitHub GraphQL (token needed). Pinned to a SHA at start; later pushes are not followed. Remote-tracking refs resolve locally only and may be stale.
+- When no run appears within `--wait-for-runs` (exit 7), the error lists likely causes (`on:` conditions, `[skip ci]`, a non-latest commit in a batch push, Actions disabled), suggests `vigilia runs <sha7> --repo <repo>`, and, when filtered, lists the runs the commit does have (up to 10).
 - `runs` lists runs without judging them (replaces `gh run list`); `budget` replaces `gh api rate_limit`.
 - Requests are sequential; rate limits are waited out, never concluded from a stale cache. Cache: `VIGILIA_CACHE_DIR` overrides the location.
 - At most 50 suites per commit are fetched; when truncated, success/cancel/"no run" become errors.

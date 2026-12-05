@@ -77,6 +77,18 @@ query($id:ID!){
   rateLimit{cost remaining resetAt}
 }"#;
 
+// 式(タグ・ブランチ・rev)をコミットの oid へ解決する。注釈付きタグは式の末尾の `^{commit}` で剥がす。
+const RESOLVE_QUERY: &str = r#"
+query($owner:String!,$name:String!,$expr:String!){
+  repository(owner:$owner,name:$name){
+    nameWithOwner
+    object(expression:$expr){
+      ... on Commit { oid }
+    }
+  }
+  rateLimit{cost remaining resetAt}
+}"#;
+
 /// 認証トークンを取得する(値は出力しない)。
 fn load_token() -> Result<String> {
     for var in ["GH_TOKEN", "GITHUB_TOKEN"] {
@@ -215,6 +227,17 @@ impl Client {
                 model::parse_run_response(&v, *id)
             }
         }
+    }
+
+    /// 式(`<rev>^{commit}` など)をコミット SHA へ解決する。該当が無ければ `None`。
+    /// レート制限は待たず、そのままエラーで返す。
+    pub fn resolve_commit(&self, repo: &(String, String), expr: &str) -> Result<Option<String>> {
+        let (owner, name) = repo;
+        let v = self.graphql(
+            RESOLVE_QUERY,
+            json!({ "owner": owner, "name": name, "expr": expr }),
+        )?;
+        model::parse_resolve_response(&v)
     }
 
     /// `GET /rate_limit`(この呼び出し自体は枠を消費しない)。

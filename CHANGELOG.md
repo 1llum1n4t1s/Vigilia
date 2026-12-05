@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### 改善
+
+- run が見つからず終了コード 7 になるとき(`--wait-for-runs` の経過後)のエラー文に、考えられる原因(`on:` の条件・`[skip ci]`・まとめて push した最新でないコミット・Actions の無効化)、`vigilia runs <sha7> --repo <repo>` での確認、`--wait-for-runs` の延長を案内するようにした。`--workflow` / `--event` で絞り込んでいるときは、そのコミットにある run(workflow のパスか表示名, event)を重複を除いて最大 10 件(超過は「ほか N 件」)挙げる。早期終了はしない(既定の 120 秒は変わらない)。
+- `watch` / `status` の対象に、タグ・ブランチ・任意の rev(例: `v1.0.5`、`origin/main`)を指定できるようにした。手元の git(`--repo` 省略時、または `--repo` が手元の github.com の remote と一致するとき)で解決し、解決できなければ GitHub の GraphQL で解決する。開始時に SHA へ固定し、途中の push は追わない。解決結果は stderr に表示し、どちらでも解決できなければ終了コード 2 で案内する。リモート追跡ブランチは手元の git でだけ解決でき、手元の追跡 ref は古いことがある。GitHub 側の解決にはトークンが必要。
+- `--repo` の付け忘れや、リポジトリ外での `HEAD` の解決失敗のエラー文に、実行例(`vigilia watch <SHA> --repo OWNER/REPO` など)を加えた。
+
 ## 1.0.5 - 2026-11-29
 
 ### 修正

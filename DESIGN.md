@@ -16,7 +16,7 @@ Vigilia の設計。使い方は [README.md](README.md)、開発規約は [AGENT
 ```text
 main.rs ─ clap 引数 → commands.rs (watch / status / runs / budget)
                           │
-                          ├─ target.rs   対象と repo の解釈（run id / SHA / HEAD / ブランチ(runs のみ)、git remote 推定）
+                          ├─ target.rs   対象と repo の解釈（run id / SHA / HEAD / タグ・ブランチ・rev（手元の git → GitHub の順に SHA へ解決）、git remote 推定）
                           ├─ service.rs  Resolver: キャッシュ → GraphQL の取得を1か所に集約
                           │     ├─ cache.rs   ファイルキャッシュ + ロック
                           │     └─ github.rs  GraphQL / rate_limit クライアント、トークン、HTTP エラー分類

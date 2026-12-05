@@ -43,7 +43,7 @@ enum Command {
 /// 対象の指定と取得方法(watch / status 共通)。
 #[derive(Args)]
 pub struct TargetArgs {
-    /// workflow run ID(数字 9 桁以上)または コミット SHA(7〜40 桁)。省略時は HEAD
+    /// workflow run ID(数字 9 桁以上)・コミット SHA(7〜40 桁)・タグ・ブランチ・rev(origin/main など。開始時に SHA へ解決)。省略時は HEAD
     pub target: Option<String>,
     /// OWNER/REPO。省略時はカレントの git remote から推定
     #[arg(long)]

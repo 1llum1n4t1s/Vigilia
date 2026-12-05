@@ -666,6 +666,18 @@ pub fn parse_commit_response(value: &serde_json::Value, target: &str) -> Result<
     })
 }
 
+/// 式の解決クエリのレスポンスからコミットの oid を取り出す。
+/// リポジトリが無ければ未検出(7)。式に該当するコミットが無い(object が null・oid 無し)なら `None`。
+pub fn parse_resolve_response(value: &serde_json::Value) -> Result<Option<String>> {
+    let data = parse_response(value)?;
+    let repo = data.repository.ok_or_else(|| {
+        VigiliaError::NotFound(
+            "リポジトリが見つかりません(存在しないか、トークンに権限がありません)".into(),
+        )
+    })?;
+    Ok(repo.object.and_then(|o| o.oid))
+}
+
 /// run id 起点のクエリ(`node`)のレスポンスを `Snapshot` へ変換する。
 pub fn parse_run_response(value: &serde_json::Value, run_id: u64) -> Result<Snapshot> {
     let data = parse_response(value)?;
