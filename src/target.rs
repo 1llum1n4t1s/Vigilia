@@ -189,27 +189,26 @@ pub fn parse_repo(s: &str) -> Result<(String, String)> {
 /// ホストは `github.com` と、ポート 443 の SSH 用の `ssh.github.com` だけを受け付ける。
 pub fn parse_github_remote(url: &str) -> Option<(String, String)> {
     let url = url.trim();
-    // scp 風: git@github.com:owner/repo.git
+    // scp 風: git@github.com:owner/repo.git(ユーザー名は省略や org-123@ などもある)
     // URL 風: ssh://git@github.com/owner/repo.git, https://github.com/owner/repo(.git)
-    let path = if let Some(rest) = url
-        .strip_prefix("git@github.com:")
-        .or_else(|| url.strip_prefix("git@ssh.github.com:"))
-    {
-        rest
-    } else {
-        let after_scheme = url.split_once("://").map(|(_, r)| r)?;
-        // userinfo を除去してホストとパスへ分割
-        let after_user = after_scheme.rsplit_once('@').map(|(_, r)| r).unwrap_or(after_scheme);
-        let (host, path) = after_user.split_once('/')?;
-        // ポート指定(ssh://...:22)は無視
-        let host = host.split(':').next().unwrap_or(host);
-        // `ssh.github.com`(ポート 443 の SSH。例: ssh://git@ssh.github.com:443/o/r.git)は
-        // github.com への SSH 接続の別口なので github.com として扱う。GitHub Enterprise は対象外。
-        if !host.eq_ignore_ascii_case("github.com") && !host.eq_ignore_ascii_case("ssh.github.com") {
-            return None;
+    let (host, path) = match url.split_once("://") {
+        // ホストとパスへ分割してから userinfo を除く(パス中の `@` をホストの区切りと誤認しない)。
+        // ポート指定(ssh://...:22)は無視する。
+        Some((_, rest)) => {
+            let (authority, path) = rest.split_once('/')?;
+            let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+            (host.split(':').next().unwrap_or(host), path)
         }
-        path
+        None => {
+            let (host, path) = url.split_once(':')?;
+            (host.rsplit_once('@').map_or(host, |(_, h)| h), path)
+        }
     };
+    // `ssh.github.com`(ポート 443 の SSH。例: ssh://git@ssh.github.com:443/o/r.git)は
+    // github.com への SSH 接続の別口なので github.com として扱う。GitHub Enterprise は対象外。
+    if !host.eq_ignore_ascii_case("github.com") && !host.eq_ignore_ascii_case("ssh.github.com") {
+        return None;
+    }
     let path = path.trim_matches('/');
     let path = path.strip_suffix(".git").unwrap_or(path);
     let (owner, repo) = path.split_once('/')?;
@@ -320,7 +319,14 @@ mod tests {
         // scp 形式の ssh.github.com も受理する。
         assert_eq!(parse_github_remote("git@ssh.github.com:o/r.git"), want);
         assert_eq!(parse_github_remote("git@ssh.github.example.com:o/r.git"), None);
+        // scp 形式のユーザー名は git 以外や省略もあり、ホストの大文字小文字は区別しない。
+        assert_eq!(parse_github_remote("org-123@github.com:o/r.git"), want);
+        assert_eq!(parse_github_remote("github.com:o/r"), want);
+        assert_eq!(parse_github_remote("git@GitHub.com:o/r.git"), want);
+        assert_eq!(parse_github_remote("git@evilgithub.com:o/r.git"), None);
+        assert_eq!(parse_github_remote("C:\\repos\\o\\r"), None);
         // 別ホスト(GitHub Enterprise・似た名前)は受理しない。
+        assert_eq!(parse_github_remote("https://example.com/x@github.com/o/r.git"), None);
         assert_eq!(parse_github_remote("ssh://git@ssh.github.example.com:443/o/r.git"), None);
         assert_eq!(parse_github_remote("ssh://git@evilgithub.com/o/r.git"), None);
         assert_eq!(parse_github_remote("https://gitlab.com/o/r.git"), None);

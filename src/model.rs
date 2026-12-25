@@ -6,7 +6,7 @@
 //! - 「結論(Overall)」の判定はここに集約し、`watch` と `status` で同じ規則を使う。
 
 use crate::error::{Result, VigiliaError};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 /// 1 回の取得で得られた CI 状態の断面。キャッシュにそのまま保存する。
@@ -181,7 +181,7 @@ pub struct RunFilter {
     /// イベント名(`push` / `workflow_dispatch` など。大文字小文字は区別しない)。
     pub event: Option<String>,
     /// この時刻以後に作成された run だけ(`runs` 専用)。
-    pub since: Option<DateTime<Utc>>,
+    pub since: Option<Timestamp>,
 }
 
 /// パスの末尾(ファイル名)。
@@ -223,9 +223,9 @@ impl RunFilter {
             let created = suite
                 .created_at
                 .as_deref()
-                .and_then(|c| DateTime::parse_from_rfc3339(c).ok());
+                .and_then(|c| c.parse::<Timestamp>().ok());
             // 作成時刻が分からない run は「以後」と断定できないため除外する。
-            if !created.is_some_and(|c| c.with_timezone(&Utc) >= since) {
+            if !created.is_some_and(|c| c >= since) {
                 return false;
             }
         }
@@ -554,21 +554,28 @@ fn convert_suite(raw: RawSuite) -> (Suite, bool) {
     (suite, truncated)
 }
 
+/// レート制限を示すメッセージか。二次レート制限は `type` を持たず、文面でしか見分けられない。
+fn is_rate_limit_message(m: &str) -> bool {
+    let m = m.to_ascii_lowercase();
+    m.contains("rate limit") || m.contains("abuse detection")
+}
+
 /// GraphQL レスポンス(JSON 値)の `errors` を評価してエラーへ変換する。
 /// `data` 付きで Ok にするのは、errors の type が**すべて** NOT_FOUND のときだけ
 /// (対象が欠けるだけの部分的エラー。欠けた対象は後段の parse_* が判定する)。
 /// 1 件でも別の type(権限・内部エラー等)が混ざれば、data があっても Api エラーにする。
 /// RATE_LIMIT(実応答の type)または RATE_LIMITED が含まれていれば常にそれを優先する。
+/// 二次レート制限は 200 でも `type` の無い errors や、トップレベルの `message` だけで返り得るため、文面で判定する。
 /// `errors` が配列でも null でもない不正な形のときは Api エラーにする。
 pub fn check_gql_errors(value: &serde_json::Value) -> Result<()> {
     let errors = match value.get("errors") {
         Some(e) => Option::<Vec<GqlError>>::deserialize(e)
             .map_err(|e| VigiliaError::Api(format!("レスポンスを解釈できません: {e}")))?
             .unwrap_or_default(),
-        None => return Ok(()),
+        None => Vec::new(),
     };
     if errors.is_empty() {
-        return Ok(());
+        return check_top_level_message(value);
     }
     let msg = errors
         .iter()
@@ -577,7 +584,10 @@ pub fn check_gql_errors(value: &serde_json::Value) -> Result<()> {
         .join("; ");
     if errors
         .iter()
-        .any(|e| matches!(e.kind.as_deref(), Some("RATE_LIMIT" | "RATE_LIMITED")))
+        .any(|e| match e.kind.as_deref() {
+            Some(kind) => matches!(kind, "RATE_LIMIT" | "RATE_LIMITED"),
+            None => is_rate_limit_message(&e.message),
+        })
     {
         return Err(VigiliaError::RateLimited {
             retry_after: None,
@@ -604,6 +614,20 @@ pub fn check_gql_errors(value: &serde_json::Value) -> Result<()> {
         return Err(VigiliaError::NotFound(msg));
     }
     Err(VigiliaError::Api(msg))
+}
+
+/// `errors` も `data` も無く `message` だけの応答を評価する(二次レート制限で返り得る形)。
+/// レート制限でなければ、後段の「data がありません」に任せる。
+fn check_top_level_message(value: &serde_json::Value) -> Result<()> {
+    match value.get("message").and_then(|m| m.as_str()) {
+        Some(m) if value.get("data").is_none_or(|d| d.is_null()) && is_rate_limit_message(m) => {
+            Err(VigiliaError::RateLimited {
+                retry_after: None,
+                message: m.to_string(),
+            })
+        }
+        _ => Ok(()),
+    }
 }
 
 fn parse_response(value: &serde_json::Value) -> Result<GqlData> {
@@ -900,6 +924,25 @@ mod tests {
             parse_commit_response(&v, "x"),
             Err(VigiliaError::RateLimited { .. })
         ));
+        // 二次レート制限は 200 でも type が無い、または message だけで返り得る。
+        let text = "You have exceeded a secondary rate limit. Please wait a few minutes.";
+        for v in [
+            json!({"errors":[{"message":text}]}),
+            json!({"message":text}),
+            json!({"data":null,"errors":null,"message":text}),
+        ] {
+            assert!(
+                matches!(check_gql_errors(&v), Err(VigiliaError::RateLimited { .. })),
+                "{v}"
+            );
+        }
+        // 別の type、別の文面、data 付きの応答はレート制限とみなさない。
+        let v = json!({"errors":[{"type":"FORBIDDEN","message":text}]});
+        assert!(matches!(check_gql_errors(&v), Err(VigiliaError::Api(_))));
+        let v = json!({"errors":[{"message":"Resource limits exceeded"}]});
+        assert!(matches!(check_gql_errors(&v), Err(VigiliaError::Api(_))));
+        assert!(check_gql_errors(&json!({"data":{},"message":text})).is_ok());
+        assert!(check_gql_errors(&json!({"message":"Bad gateway"})).is_ok());
     }
 
     #[test]
@@ -1005,9 +1048,7 @@ mod tests {
     fn sinceは作成時刻以後だけを残す() {
         let snap = parse_commit_response(&runs_fixture(), "x").unwrap();
         let f = RunFilter {
-            since: DateTime::parse_from_rfc3339("2026-11-17T18:17:24Z")
-                .ok()
-                .map(|d| d.with_timezone(&Utc)),
+            since: "2026-11-17T18:17:24Z".parse().ok(),
             ..Default::default()
         };
         // ちょうど同時刻は含める(以後)。

@@ -3,7 +3,7 @@
 //! 標準出力は AI エージェントも読むため、1 job = 1 行、装飾なしを基本にする。
 
 use crate::model::{Job, Overall, RunInfo, Snapshot, Suite};
-use chrono::{DateTime, Local, Utc};
+use jiff::{Timestamp, tz::TimeZone};
 
 /// status / conclusion を日本語の短いラベルにする。
 pub fn state_label(status: &str, conclusion: Option<&str>) -> &'static str {
@@ -63,13 +63,14 @@ pub fn fmt_secs(secs: i64) -> String {
 }
 
 /// job の所要時間(完了済みは開始〜完了、実行中は開始〜現在)。
-pub fn job_elapsed(job: &Job, now: DateTime<Utc>) -> Option<String> {
-    let start = DateTime::parse_from_rfc3339(job.started_at.as_deref()?).ok()?;
-    let end = match job.completed_at.as_deref().and_then(|c| DateTime::parse_from_rfc3339(c).ok()) {
-        Some(e) => e.with_timezone(&Utc),
-        None => now,
-    };
-    Some(fmt_secs((end - start.with_timezone(&Utc)).num_seconds()))
+pub fn job_elapsed(job: &Job, now: Timestamp) -> Option<String> {
+    let start = job.started_at.as_deref()?.parse::<Timestamp>().ok()?;
+    let end = job
+        .completed_at
+        .as_deref()
+        .and_then(|c| c.parse::<Timestamp>().ok())
+        .unwrap_or(now);
+    Some(fmt_secs(end.duration_since(start).as_secs()))
 }
 
 /// 見出しの結論表記。古いキャッシュ(`stale`)の断面は現在の結論ではないため、
@@ -83,7 +84,7 @@ pub fn conclusion_text(overall: Overall, stale: bool) -> String {
 }
 
 /// 完全な状態表示(`status` 用)。`stale` は古いキャッシュの断面であること。
-pub fn render_snapshot(snap: &Snapshot, now: DateTime<Utc>, stale: bool) -> String {
+pub fn render_snapshot(snap: &Snapshot, now: Timestamp, stale: bool) -> String {
     let mut out = String::new();
     out.push_str(&format!(
         "{} @ {}  結論: {}\n",
@@ -167,14 +168,14 @@ pub fn short_sha(sha: &str) -> &str {
     &sha[..sha.len().min(7)]
 }
 
-/// epoch 秒をローカル時刻 + UTC 表記にする(例: `2026-11-16 21:51 +09:00 (12:51 UTC)`。`%Z` はローカルのオフセット表記になる)。
+/// epoch 秒をローカル時刻 + UTC 表記にする(例: `2026-11-16 21:51 +09:00 (12:51 UTC)`)。
 pub fn fmt_reset(epoch: i64) -> String {
-    match DateTime::<Utc>::from_timestamp(epoch, 0) {
-        Some(utc) => {
-            let local = utc.with_timezone(&Local);
-            format!("{} ({} UTC)", local.format("%Y-%m-%d %H:%M %Z"), utc.format("%H:%M"))
+    match Timestamp::from_second(epoch) {
+        Ok(utc) => {
+            let local = utc.to_zoned_datetime(TimeZone::system());
+            format!("{} ({} UTC)", local.strftime("%Y-%m-%d %H:%M %:z"), utc.strftime("%H:%M"))
         }
-        None => "?".into(),
+        Err(_) => "?".into(),
     }
 }
 
@@ -197,7 +198,7 @@ mod tests {
             suites_truncated: false,
             cost: None,
         };
-        let now = Utc::now();
+        let now = Timestamp::now();
         let fresh = render_snapshot(&snap, now, false);
         assert!(fresh.starts_with("o/r @ abcdef0  結論: 成功\n"), "{fresh}");
         let stale = render_snapshot(&snap, now, true);

@@ -249,35 +249,35 @@ impl Cache {
     /// 新鮮なキャッシュを返す。無ければ他セッションの取得を待って再確認する。
     /// 戻り値の第 2 要素は、呼び出し側が取得を行うべき場合の保持ロック。
     pub fn get_or_lock(&self, key: &str, ttl: Duration) -> (Option<Entry>, Option<LockGuard>) {
-        if let Some(e) = self.read(key)
-            && e.is_fresh(now_ms(), ttl)
-        {
+        if let Some(e) = self.read_fresh(key, ttl) {
             return (Some(e), None);
         }
-        if let Some(guard) = self.try_lock(key) {
-            // ロック取得の間に他セッションが書き込んだ可能性があるため再確認(ダブルチェック)。
-            if let Some(e) = self.read(key)
-                && e.is_fresh(now_ms(), ttl)
-            {
-                return (Some(e), None);
+        let mut guard = self.try_lock(key);
+        if guard.is_none() {
+            // 他セッションが取得中。完了(キャッシュ更新)を待つ。
+            let deadline = std::time::Instant::now() + LOCK_WAIT;
+            while std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(250));
+                if let Some(e) = self.read_fresh(key, ttl) {
+                    return (Some(e), None);
+                }
+                if !self.lock_path(key).exists() {
+                    break;
+                }
             }
-            return (None, Some(guard));
+            // 待っても更新されなかった(相手が失敗した等)。自分で取得する。
+            guard = self.try_lock(key);
         }
-        // 他セッションが取得中。完了(キャッシュ更新)を待つ。
-        let deadline = std::time::Instant::now() + LOCK_WAIT;
-        while std::time::Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(250));
-            if let Some(e) = self.read(key)
-                && e.is_fresh(now_ms(), ttl)
-            {
-                return (Some(e), None);
-            }
-            if !self.lock_path(key).exists() {
-                break;
-            }
+        // 直前の確認からロック取得までの間に、他セッションが書き込んで解放した可能性があるため再確認する。
+        match self.read_fresh(key, ttl) {
+            Some(e) => (Some(e), None),
+            None => (None, guard),
         }
-        // 待っても更新されなかった(相手が失敗した等)。自分で取得する。
-        (None, self.try_lock(key))
+    }
+
+    /// `ttl` 以内のエントリだけを読む。
+    fn read_fresh(&self, key: &str, ttl: Duration) -> Option<Entry> {
+        self.read(key).filter(|e| e.is_fresh(now_ms(), ttl))
     }
 }
 

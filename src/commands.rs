@@ -7,7 +7,7 @@ use crate::render;
 use crate::service::{Fetched, Resolver, Source};
 use crate::target::{self, Target, TargetSpec};
 use crate::{BudgetArgs, RunsArgs, StatusArgs, TargetArgs, WatchArgs};
-use chrono::{DateTime, Local, Utc};
+use jiff::{Timestamp, ZonedDateTime};
 use serde_json::json;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -64,24 +64,42 @@ fn local_git_usable(repo: &(String, String), repo_omitted: bool) -> bool {
     })
 }
 
+/// `HEAD`・`@` 起点の式(`HEAD~1`・`@{u}` など)か。手元の作業ツリーに依存するため GitHub へは送らない。
+/// `header-fix`・`@foo`・`HEAD@foo` のような正当なタグ・ブランチ名は含めない。区切りには、git が ref 名に
+/// 使えないと定める `~` `^` `:` `@{` だけを使う(`@` 単体は ref 名に使える)。
+fn is_head_expression(s: &str) -> bool {
+    let is_suffix =
+        |rest: &str| rest.is_empty() || rest.starts_with(['~', '^', ':']) || rest.starts_with("@{");
+    if let Some(rest) = s.strip_prefix('@') {
+        return is_suffix(rest) || rest.starts_with('{');
+    }
+    s.get(..4).is_some_and(|h| h.eq_ignore_ascii_case("HEAD")) && is_suffix(&s[4..])
+}
+
 /// タグ・ブランチ・rev をコミット SHA(40 桁)の対象へ固定する。
 /// 手元の git → GitHub(GraphQL)の順に解決し、どちらも無理なら使用エラー。
 fn resolve_rev(s: &str, repo: &(String, String), repo_omitted: bool) -> Result<Target> {
     let mut resolved = None;
-    if local_git_usable(repo, repo_omitted)
+    // HEAD 起点の式は `HEAD` 単体と同じく、`--repo` と無関係に手元の作業ツリーで解決する。
+    let head = is_head_expression(s);
+    if (head || local_git_usable(repo, repo_omitted))
         && let Some(sha) = target::rev_parse_commit(s)
     {
         resolved = Some((sha, "手元の git で解決"));
     }
-    // HEAD・`@` 起点の式は手元の作業ツリーに依存するため GitHub へは送らない。
-    let local_only = s.to_ascii_uppercase().starts_with("HEAD") || s.starts_with('@');
-    if resolved.is_none() && !local_only {
+    if resolved.is_none() && !head {
         let expr = format!("{s}^{{commit}}");
         if let Some(sha) = Client::new()?.resolve_commit(repo, &expr)? {
             resolved = Some((sha, "GitHub 上で解決"));
         }
     }
     let Some((sha, how)) = resolved else {
+        if head {
+            return Err(VigiliaError::Usage(format!(
+                "対象 '{s}' を手元の git でコミットへ解決できません(HEAD・@ 起点の式は GitHub 上では解決しません)。\
+                 リポジトリの中で実行するか、SHA・ブランチ名・タグ名を指定してください"
+            )));
+        }
         return Err(VigiliaError::Usage(format!(
             "対象 '{s}' をコミットへ解決できません(SHA・run id・HEAD のどれでもなく、手元の git にも {}/{} の GitHub 上にも該当するタグ・ブランチ・rev がありません)。\
              リモート追跡ブランチ(origin/main など)は手元の git でだけ解決できます。\
@@ -224,7 +242,7 @@ pub fn status(a: &StatusArgs) -> Result<i32> {
         if let Some(l) = filter_label(&a.target) {
             println!("絞り込み: {l}");
         }
-        print!("{}", render::render_snapshot(&fetched.snapshot, Utc::now(), stale));
+        print!("{}", render::render_snapshot(&fetched.snapshot, Timestamp::now(), stale));
         println!("{}", source_line(&fetched));
     }
     Ok(code)
@@ -254,14 +272,12 @@ fn source_line(f: &Fetched) -> String {
 // ---------------------------------------------------------------------------
 
 /// `--since` を RFC 3339 として解釈する。
-fn parse_since(s: &str) -> Result<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(s.trim())
-        .map(|d| d.with_timezone(&Utc))
-        .map_err(|e| {
-            VigiliaError::Usage(format!(
-                "--since は RFC 3339 形式で指定してください(例: 2026-11-18T09:00:00Z): {e}"
-            ))
-        })
+fn parse_since(s: &str) -> Result<Timestamp> {
+    s.trim().parse::<Timestamp>().map_err(|e| {
+        VigiliaError::Usage(format!(
+            "--since は RFC 3339 形式で指定してください(例: 2026-11-18T09:00:00Z): {e}"
+        ))
+    })
 }
 
 pub fn runs(a: &RunsArgs) -> Result<i32> {
@@ -374,15 +390,41 @@ fn print_runs(f: &Fetched, runs: &[RunInfo], json: bool) {
 // watch
 // ---------------------------------------------------------------------------
 
+/// `f` がレート制限で失敗する間、`timeout` の範囲で待って再試行する。ほかの失敗はそのまま返す。
+fn retry_rate_limited<T>(
+    started: Instant,
+    timeout: Duration,
+    interval: Duration,
+    mut f: impl FnMut() -> Result<T>,
+) -> Result<T> {
+    loop {
+        match f() {
+            Err(VigiliaError::RateLimited {
+                retry_after,
+                message,
+            }) => {
+                let notice = format!("レート制限({message})");
+                wait_rate_limit(started, timeout, interval, retry_after, &notice, &message)?;
+            }
+            r => return r,
+        }
+    }
+}
+
 pub fn watch(a: &WatchArgs) -> Result<i32> {
     check_interval(a.interval)?;
     if a.timeout == 0 {
         return Err(VigiliaError::Usage("--timeout は 1 以上にしてください".into()));
     }
-    let mut resolver = build_resolver(&a.target, "watch")?;
     let started = Instant::now();
     let timeout = Duration::from_secs(a.timeout);
     let interval = Duration::from_secs(a.interval);
+    // タグ・ブランチを GitHub で解決する間のレート制限も、取得中と同じく待って再開する。
+    let mut resolver = retry_rate_limited(started, timeout, interval, || {
+        build_resolver(&a.target, "watch")
+    })?;
+    // `--wait-for-runs` は対象が決まってから数える(解決の待機時間を含めない)。
+    let resolved_at = Instant::now();
     // job ごとの直近表示ラベル。変化したものだけを出力する。
     let mut seen = Seen::new();
     let mut header_printed = false;
@@ -413,7 +455,7 @@ pub fn watch(a: &WatchArgs) -> Result<i32> {
                 match watch_step(
                     &f,
                     is_filtered(&a.target),
-                    started.elapsed(),
+                    resolved_at.elapsed(),
                     Duration::from_secs(a.wait_for_runs),
                 )? {
                     WatchStep::Finish(overall) => {
@@ -574,7 +616,7 @@ type Seen = HashMap<(SuiteKey, Option<(String, usize)>), &'static str>;
 
 /// 状態が変わった job(と suite)だけを `[HH:MM:SS]` 付きで出力する。
 fn print_changes(snap: &Snapshot, seen: &mut Seen) {
-    let ts = Local::now().format("%H:%M:%S").to_string();
+    let ts = ZonedDateTime::now().strftime("%H:%M:%S").to_string();
     for line in changed_lines(snap, seen, &ts) {
         println!("{line}");
     }
@@ -636,7 +678,7 @@ pub fn budget(a: &BudgetArgs) -> Result<i32> {
         println!("{}", serde_json::to_string_pretty(&limits).unwrap_or_default());
         return Ok(exit::SUCCESS);
     }
-    let now = Utc::now().timestamp();
+    let now = Timestamp::now().as_second();
     for (name, res) in [
         ("REST (core)", &limits.core),
         ("GraphQL    ", &limits.graphql),
@@ -664,6 +706,44 @@ fn budget_line(name: &str, r: &Resource, now: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 対象の解決中のレート制限は待って再試行し期限を超えるなら諦める() {
+        let limited = |secs| VigiliaError::RateLimited {
+            retry_after: Some(Duration::from_secs(secs)),
+            message: "m".into(),
+        };
+        let run = |secs: u64, other: bool| {
+            let mut calls = 0;
+            let r = retry_rate_limited(
+                Instant::now(),
+                Duration::from_secs(30),
+                Duration::from_millis(1),
+                || {
+                    calls += 1;
+                    match calls {
+                        1 if other => Err(VigiliaError::Api("x".into())),
+                        1 => Err(limited(secs)),
+                        _ => Ok(()),
+                    }
+                },
+            );
+            (calls, r)
+        };
+        assert!(matches!(run(0, false), (2, Ok(()))));
+        assert!(matches!(run(3600, false), (1, Err(VigiliaError::RateLimited { .. }))));
+        assert!(matches!(run(0, true), (1, Err(VigiliaError::Api(_)))));
+    }
+
+    #[test]
+    fn head起点の式だけを手元専用とみなす() {
+        for s in ["HEAD", "head", "HEAD~1", "HEAD^", "HEAD@{1}", "HEAD:src", "@", "@~2", "@^", "@:src", "@{u}", "@@{u}"] {
+            assert!(is_head_expression(s), "{s}");
+        }
+        for s in ["header-fix", "heads/foo", "HEAD-1", "HEAD@foo", "@foo", "@@foo", "@/foo", "main", "あいう", ""] {
+            assert!(!is_head_expression(s), "{s}");
+        }
+    }
 
     #[test]
     fn 結論と終了コードの対応() {

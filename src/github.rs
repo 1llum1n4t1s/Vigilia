@@ -183,7 +183,7 @@ impl Client {
             let value: Value = serde_json::from_str(&text).map_err(|e| {
                 VigiliaError::Api(format!("JSON として解釈できないレスポンスです: {e}"))
             })?;
-            // 200 でも errors に RATE_LIMIT(RATE_LIMITED)が入るため、待ち時間をヘッダーから補う。
+            // レート制限は 200 でも返るため、待ち時間をヘッダーから補う。
             return match model::check_gql_errors(&value) {
                 Err(VigiliaError::RateLimited {
                     retry_after: None,
@@ -195,7 +195,8 @@ impl Client {
                     ),
                     message,
                 }),
-                _ => Ok(value),
+                Err(e) => Err(e),
+                Ok(()) => Ok(value),
             };
         }
     }
@@ -230,7 +231,7 @@ impl Client {
     }
 
     /// 式(`<rev>^{commit}` など)をコミット SHA へ解決する。該当が無ければ `None`。
-    /// レート制限は待たず、そのままエラーで返す。
+    /// レート制限は待たず、そのままエラーで返す(`watch` は呼び出し側で待って再試行する)。
     pub fn resolve_commit(&self, repo: &(String, String), expr: &str) -> Result<Option<String>> {
         let (owner, name) = repo;
         let v = self.graphql(
