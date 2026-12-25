@@ -179,8 +179,12 @@ param(
         } else {
             # https only (plain http only for loopback, for tests). Redirects are never followed.
             $base = $BaseUrl.TrimEnd('/')
-            $baseUri = [uri]$base
-            if ($baseUri.Scheme -ne 'https' -and -not ($baseUri.Scheme -eq 'http' -and $baseUri.IsLoopback)) { throw "BaseUrl must be https: $BaseUrl" }
+            # Error messages never echo the URL: a mistyped one may still carry a password.
+            $baseUri = $null
+            if (-not [uri]::TryCreate($base, [UriKind]::Absolute, [ref]$baseUri)) { throw 'BaseUrl is not a valid absolute URL (expected https://host).' }
+            # user:pass@host hides the real host, so it is rejected (like install.sh).
+            if ($baseUri.UserInfo) { throw "BaseUrl must not contain user information (user@host)." }
+            if ($baseUri.Scheme -ne 'https' -and -not ($baseUri.Scheme -eq 'http' -and $baseUri.IsLoopback)) { throw 'BaseUrl must be https (https://host).' }
             $web = @{ UseBasicParsing = $true; MaximumRedirection = 0; Headers = @{ 'User-Agent' = 'vigilia-installer' } }
 
             $want = $Version.TrimStart('v')
@@ -252,7 +256,7 @@ param(
             $ErrorActionPreference = $savedPreference
         }
         if ($probeError -or $probeCode -ne 0 -or -not (Test-VersionOutput $probeText $expectedVersion)) {
-            throw "The downloaded vigilia.exe does not run correctly on this system (exit code $probeCode, output '$probeText' $probeError). Nothing was replaced. If it cannot start, the Microsoft Visual C++ Redistributable may be required."
+            throw "The downloaded vigilia.exe does not run correctly on this system (exit code $probeCode, output '$probeText' $probeError). Nothing was replaced. The file may be blocked by a security policy or antivirus software."
         }
 
         New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null

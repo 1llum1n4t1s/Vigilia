@@ -59,7 +59,9 @@ while [ $# -gt 0 ]; do
     --base-url) [ $# -ge 2 ] || die "--base-url needs a value"; BASE_URL="$2"; shift 2 ;;
     --target) [ $# -ge 2 ] || die "--target needs a value"; TARGET="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
-    *) die "unknown option: $1" ;;
+    # 値にパスワード付き URL が続き得るため、オプション名に使う文字だけを表示する。
+    -*) die "unknown option: ${1%%[!A-Za-z0-9-]*}" ;;
+    *) die "unexpected argument (see --help)" ;;
   esac
 done
 
@@ -79,13 +81,13 @@ fi
 # --- 配布元は https 限定（テスト用にループバックだけ http を許す） ---------------------------------
 BASE_URL="${BASE_URL%/}"
 # userinfo（user:pass@host）付きの URL は、ホストの見え方を取り違えさせる経路になるため拒否する。
-_authority="${BASE_URL#*://}"
-_authority="${_authority%%/*}"
-case "$_authority" in *@*) die "base URL must not contain user information: $BASE_URL" ;; esac
+# 書き間違えた URL にもパスワードが残り得るため、エラー文に URL を出さない。
+# 区切りの書き間違い（https:///user:pass@host など）でもすり抜けないよう、位置を問わず @ を拒否する。
+case "$BASE_URL" in *@*) die "base URL must not contain user information (user@host)" ;; esac
 case "$BASE_URL" in
   https://*) PROTO="=https" ;;
   http://127.0.0.1|http://127.0.0.1:*|http://localhost|http://localhost:*|http://\[::1\]|http://\[::1\]:*) PROTO="=http" ;;
-  *) die "base URL must be https: $BASE_URL" ;;
+  *) die "base URL must be https (https://host)" ;;
 esac
 
 # --- ターゲットの判定 --------------------------------------------------------------------------

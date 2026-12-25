@@ -236,6 +236,13 @@ try {
     Write-Host 'install.ps1: HTTPS 限定'
     $out = & pwsh -NoProfile -File $installPs1 -BaseUrl 'http://example.com' -InstallDir (Join-Path $WorkDirectory 'install-http') -NoPath 2>&1 | Out-String
     Assert-That ($LASTEXITCODE -ne 0 -and $out -match 'BaseUrl must be https') '非ループバックの http は拒否する'
+    $requests.Clear()
+    $out = & pwsh -NoProfile -File $installPs1 -BaseUrl "http://user:pw@127.0.0.1:$port" -InstallDir (Join-Path $WorkDirectory 'install-userinfo') -NoPath 2>&1 | Out-String
+    Assert-That ($LASTEXITCODE -ne 0 -and $out -match 'user information' -and $out -notmatch 'user:pw' -and $requests.Count -eq 0) 'userinfo 付きの URL は取得前に拒否する'
+    foreach ($bad in 'user:pw@127.0.0.1', 'https://user:pw/x@127.0.0.1', 'ftp://127.0.0.1/user:pw') {
+        $out = & pwsh -NoProfile -File $installPs1 -BaseUrl $bad -InstallDir (Join-Path $WorkDirectory 'install-badurl') -NoPath 2>&1 | Out-String
+        Assert-That ($LASTEXITCODE -ne 0 -and $out -match 'BaseUrl' -and $out -notmatch 'user:pw') "不正な URL の内容をエラー文に出さない（$($bad -replace 'user:pw', '***')）"
+    }
     # ダウンロードの前に止まるため、レジストリへは何も書かれない（導入先の絶対化で検出される）。
     foreach ($exe in 'pwsh', 'powershell.exe') {
         if (-not (Get-Command $exe -ErrorAction SilentlyContinue)) { continue }
@@ -340,7 +347,15 @@ try {
 
         Write-Host 'install.sh: 制限'
         $out = & $shExe $installSh --base-url 'http://user:pw@127.0.0.1:1' --install-dir (Join-Path $WorkDirectory 'sh-userinfo') --target x86_64-unknown-linux-gnu 2>&1 | Out-String
-        Assert-That ($LASTEXITCODE -ne 0 -and $out -match 'user information') 'userinfo 付きの URL は拒否する'
+        Assert-That ($LASTEXITCODE -ne 0 -and $out -match 'user information' -and $out -notmatch 'user:pw') 'userinfo 付きの URL は拒否する'
+        foreach ($bad in '--base-url=https://user:pw@127.0.0.1', '-BaseUrl:https://user:pw@127.0.0.1', '--base-url https://user:pw@127.0.0.1', 'https://user:pw@127.0.0.1') {
+            $out = & $shExe $installSh $bad 2>&1 | Out-String
+            Assert-That ($LASTEXITCODE -ne 0 -and $out -match 'unknown option: -(-base-url|BaseUrl)|unexpected argument' -and $out -notmatch 'user:pw') "解釈できない引数の値をエラー文に出さない（$($bad -replace 'user:pw', '***')）"
+        }
+        foreach ($bad in 'https:/user:pw@127.0.0.1', 'https:///user:pw@127.0.0.1:1', 'https://user:pw/x@127.0.0.1', 'ftp://127.0.0.1/user:pw') {
+            $out = & $shExe $installSh --base-url $bad --install-dir (Join-Path $WorkDirectory 'sh-badurl') --target x86_64-unknown-linux-gnu 2>&1 | Out-String
+            Assert-That ($LASTEXITCODE -ne 0 -and $out -match 'base URL must' -and $out -notmatch 'user:pw') "不正な URL の内容をエラー文に出さない（$($bad -replace 'user:pw', '***')）"
+        }
         $out = & $shExe $installSh --help 2>&1 | Out-String
         Assert-That ($LASTEXITCODE -eq 0 -and $out -match '--target TRIPLE' -and $out -match '-h, --help') '--help が最後まで表示される'
         $shPath = $installSh.Replace([string][char]92, '/')
